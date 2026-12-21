@@ -9,10 +9,10 @@ import {
   GeocoderTimeoutError,
   searchGeocoder,
 } from './geocoder.js';
-import { getOvertureSources } from './overture-sources.js';
-import type { PlaneState } from './plane.js';
 import { pickRandomLocation } from './random-location.js';
 import { SearchRateLimiter } from './search-rate-limiter.js';
+import { getOvertureSources } from './overture-sources.js';
+import type { PlaneState } from './plane.js';
 import { setFeaturePickerEnabled, isFeaturePickerEnabled } from './feature-picker.js';
 
 // PMTiles protocol instance - stored at module level for proper lifecycle management
