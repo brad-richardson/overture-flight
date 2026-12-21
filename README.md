@@ -114,10 +114,10 @@ src/
 ├── feature-picker.ts          # Click detection on 3D features
 ├── feature-modal.ts           # Property display UI
 ├── mobile-controls.ts         # Touch controls for mobile
-├── flight-audio.ts            # Web Audio engine, wind, and crash synth
-├── flight-audio-model.ts      # Flight state to sound level mapping
 ├── keyboard-target.ts         # Keeps typing in form controls from flying the plane
 ├── ui.ts                      # HUD, search, player list
+├── flight-audio.ts            # Web Audio engine, wind, and crash synth
+├── flight-audio-model.ts      # Flight state to sound level mapping
 ├── constants.ts               # Configuration values
 │
 ├── ground-texture/            # Texture-based ground rendering
