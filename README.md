@@ -22,7 +22,8 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 
 ### Interactive Features
 - **Feature picking** - Click on buildings to view property information
-- **Location search** - Jump to any city worldwide via geocoding
+- **Location search** - Jump to any city worldwide via geocoding, or to a random one
+- **Settings** - Control sensitivity and graphics quality, saved in your browser
 - **Minimap** - MapLibre-powered local navigation with position, search, and teleport controls
 - **Collision detection** - Crash into buildings or terrain triggers respawn
 
@@ -109,9 +110,14 @@ src/
 ├── network.ts                 # PartyKit WebSocket client
 ├── interpolation.ts           # Smooth multiplayer movement
 ├── minimap.ts                 # MapLibre-based minimap
+├── random-location.ts         # Destinations for the random button
+├── search-rate-limiter.ts     # Limits location searches
+├── settings.ts                # Saved settings and graphics presets
+├── settings-panel.ts          # Settings dialog
 ├── feature-picker.ts          # Click detection on 3D features
 ├── feature-modal.ts           # Property display UI
 ├── mobile-controls.ts         # Touch controls for mobile
+├── keyboard-target.ts         # Keeps typing in form controls from flying the plane
 ├── ui.ts                      # HUD, search, player list
 ├── constants.ts               # Configuration values
 │

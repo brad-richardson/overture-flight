@@ -25,6 +25,7 @@ let scene: THREE.Scene | null = null;
 let camera: THREE.PerspectiveCamera | null = null;
 let renderer: THREE.WebGLRenderer | null = null;
 let rendererType: RendererType = 'webgl';
+let sunLight: THREE.DirectionalLight | null = null;
 let planeModel: THREE.Group | null = null;
 const planeMeshes = new Map<string, THREE.Object3D>(); // id -> mesh
 const propellerMeshes = new Map<string, THREE.Object3D>(); // id -> propeller node
@@ -167,7 +168,7 @@ export async function initScene(): Promise<{
   const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
   scene.add(ambientLight);
 
-  const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+  sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
   sunLight.position.set(1000, 2000, 1000);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.width = 1024;  // Reduced from 2048 for performance
@@ -487,6 +488,20 @@ export function getCamera(): THREE.PerspectiveCamera | null {
  */
 export function getRenderer(): THREE.WebGLRenderer | null {
   return renderer;
+}
+
+/**
+ * Turn sun shadows on or off, skipping the shadow pass while off.
+ *
+ * This leaves castShadow alone: on WebGPU (three r182), toggling it disposes a
+ * shadow node that cached materials still use, and the next render throws.
+ */
+export function setShadowsEnabled(enabled: boolean): void {
+  if (!sunLight) return;
+  const { shadow } = sunLight;
+  shadow.intensity = enabled ? 1 : 0;
+  shadow.autoUpdate = enabled;
+  shadow.needsUpdate = true; // One last update, so the shadow map always exists
 }
 
 /**
