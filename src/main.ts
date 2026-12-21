@@ -10,6 +10,7 @@ import {
   resetPlaneWithTerrainAwareness,
   isAutopilotActive,
   applyAutopilot,
+  getThrottleCommand,
   CRASH_RECOVERY,
   PlaneState
 } from './plane.js';
@@ -41,6 +42,7 @@ import {
 } from './ground-texture/index.js';
 import { createTreesForTile, removeTreesGroup } from './tree-layer.js';
 import { preloadElevationTiles, unloadDistantElevationTiles, getTerrainHeightAsync } from './elevation.js';
+import { initFlightAudio, playCrashSound, updateFlightAudio } from './flight-audio.js';
 import { StartupElevationCoordinator } from './startup-elevation.js';
 import { DEFAULT_LOCATION, ELEVATION, PLAYER_COLORS, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPANDED_TERRAIN } from './constants.js';
 import { initializeOvertureSources } from './overture-sources.js';
@@ -674,6 +676,7 @@ function gameLoop(time: number): void {
       crashRecoveryMinimumAltitude = FLIGHT.MIN_ALTITUDE;
     }
     showCrashMessage();
+    playCrashSound();
     // Start crash recovery pause instead of immediately resetting
     isCrashRecovering = true;
     crashRecoveryStartTime = time;
@@ -714,6 +717,8 @@ function gameLoop(time: number): void {
     updatePlaneMesh(planeState, localId, localColor, cappedDelta);
     players.set(localId, planeState);
   }
+
+  updateFlightAudio(planeState.speed, getThrottleCommand(), time);
 
   // Throttle HUD updates (humans can't perceive 60Hz text changes)
   if (time - lastHudUpdateTime >= HUD_UPDATE_INTERVAL) {
@@ -1081,6 +1086,9 @@ async function init(): Promise<void> {
 
     // Initialize mobile controls (touch joystick)
     initMobileControls();
+
+    // Bind sound controls (audio itself waits for the first user gesture)
+    initFlightAudio();
 
     // Initialize minimap
     initLazyMinimap(handleTeleport);

@@ -1,5 +1,6 @@
 import { FLIGHT, DEFAULT_LOCATION } from './constants.js';
 import { clampMercatorLatitude, normalizeGeoCoordinates, normalizeLongitude } from './geo.js';
+import { isFormControlKey } from './keyboard-target.js';
 
 /**
  * Plane state interface
@@ -132,6 +133,7 @@ function resetAllInputs(): void {
  */
 export function initControls(): void {
   document.addEventListener('keydown', (e) => {
+    if (isFormControlKey(e.target, e.code)) return;
     handleKeyChange(e.code, true);
   });
 
@@ -186,6 +188,14 @@ function handleKeyChange(code: string, pressed: boolean): void {
       input.throttleDown = pressed;
       break;
   }
+}
+
+/**
+ * Get the pilot's throttle command: 1 = increasing, -1 = decreasing, 0 = steady
+ */
+export function getThrottleCommand(): number {
+  return (input.throttleUp || mobileInput.throttleUp ? 1 : 0)
+    - (input.throttleDown || mobileInput.throttleDown ? 1 : 0);
 }
 
 /**

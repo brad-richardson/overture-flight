@@ -11,6 +11,7 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 - **Chase camera** - Smooth third-person camera with orbit controls
 - **Autopilot** - Engages after 30 seconds of inactivity, maintains safe altitude above terrain
 - **Mobile support** - Virtual joystick and throttle controls for touch devices
+- **Synthesized sound** - Engine, wind, and crash audio generated with Web Audio; starts after your first tap or key press, pauses in background tabs, and remembers volume and mute
 
 ### World Rendering
 - **Real-world 3D buildings** - Extruded building geometry from Overture Maps with LOD (Level of Detail)
@@ -48,6 +49,7 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 | D / Arrow Right | Roll right |
 | Shift | Increase throttle |
 | Ctrl | Decrease throttle |
+| M | Mute / unmute sound |
 | Mouse drag | Orbit camera |
 | Scroll wheel | Zoom camera |
 | Click | Inspect building/feature |
@@ -112,6 +114,9 @@ src/
 ├── feature-picker.ts          # Click detection on 3D features
 ├── feature-modal.ts           # Property display UI
 ├── mobile-controls.ts         # Touch controls for mobile
+├── flight-audio.ts            # Web Audio engine, wind, and crash synth
+├── flight-audio-model.ts      # Flight state to sound level mapping
+├── keyboard-target.ts         # Keeps typing in form controls from flying the plane
 ├── ui.ts                      # HUD, search, player list
 ├── constants.ts               # Configuration values
 │

@@ -87,6 +87,62 @@
       fill: white;
     }
 
+    /* Sound controls */
+    #sound-controls {
+      position: absolute;
+      top: 80px;
+      right: 20px;
+      height: 48px;
+      padding-left: 16px;
+      background: rgba(0, 0, 0, 0.7);
+      border-radius: 24px;
+      display: flex;
+      align-items: center;
+    }
+
+    #sound-volume {
+      width: 72px;
+      height: 32px;
+      cursor: pointer;
+      accent-color: #3b82f6;
+    }
+
+    #sound-btn {
+      width: 48px;
+      height: 48px;
+      background: none;
+      border: none;
+      border-radius: 50%;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.2s;
+    }
+
+    /* Touch taps leave :hover stuck, which would hide the muted state */
+    @media (hover: hover) {
+      #sound-btn:hover {
+        background: rgba(59, 130, 246, 0.8);
+      }
+    }
+
+    #sound-btn svg {
+      width: 24px;
+      height: 24px;
+      fill: white;
+    }
+
+    #sound-btn .sound-off-icon,
+    #sound-btn.muted .sound-on-icon {
+      display: none;
+    }
+
+    #sound-btn.muted .sound-off-icon {
+      display: inline;
+      fill: #f87171;
+    }
+
     /* Minimap Modal */
     #minimap-modal {
       display: none;
@@ -603,6 +659,18 @@
         height: 22px;
       }
 
+      #sound-controls {
+        top: 58px;
+        right: 10px;
+        height: 40px;
+        padding-left: 12px;
+      }
+
+      #sound-btn {
+        width: 40px;
+        height: 40px;
+      }
+
       #minimap-container {
         width: 95%;
         height: 80%;
@@ -913,6 +981,17 @@
     </svg>
   </button>
 
+  <!-- Sound controls -->
+  <div id="sound-controls">
+    <input type="range" id="sound-volume" min="0" max="100" step="5" value="50" aria-label="Sound volume" />
+    <button id="sound-btn" title="Mute sound (M)" aria-label="Mute sound (M)">
+      <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+        <path class="sound-on-icon" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+        <path class="sound-off-icon" d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
+      </svg>
+    </button>
+  </div>
+
   <!-- Minimap Modal -->
   <div id="minimap-modal">
     <div id="minimap-container">
@@ -979,6 +1058,7 @@
     <div><span class="key">A</span><span class="key">D</span> Roll</div>
     <div><span class="key">Shift</span> Throttle Up</div>
     <div><span class="key">Ctrl</span> Throttle Down</div>
+    <div><span class="key">M</span> Mute Sound</div>
     <div>Mouse drag to orbit camera</div>
   </div>
 

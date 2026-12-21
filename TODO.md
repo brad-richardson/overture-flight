@@ -41,9 +41,10 @@ The flight simulator has evolved from the original MapLibre-based design to a fu
 
 ### Audio
 
-- [ ] Add engine sound (varies with throttle)
-- [ ] Add wind sound based on speed
-- [ ] Add crash sound effect
+- [x] Add engine sound (varies with throttle)
+- [x] Add wind sound based on speed
+- [x] Add crash sound effect
+- [x] Add on-screen mute and volume controls
 
 ### Settings Panel
 
