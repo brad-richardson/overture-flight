@@ -100,6 +100,26 @@ function boundedString(value: unknown, maximumLength: number): string | null {
   return typeof value === 'string' && value.length <= maximumLength ? value : null;
 }
 
+/**
+ * Clean an untrusted display name: one line, no control or invisible formatting
+ * characters (including text-direction overrides), at most MAX_NAME_LENGTH long.
+ * Runs on both client and server. The result is still untrusted text, never HTML.
+ */
+export function sanitizePlayerName(value: string): string {
+  const cleaned = value
+    .replace(/[\p{Cf}\p{Cs}]/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+
+  // Cut between code points so a split emoji cannot leave half a character.
+  let name = '';
+  for (const character of cleaned) {
+    if (name.length + character.length > MULTIPLAYER_LIMITS.MAX_NAME_LENGTH) break;
+    name += character;
+  }
+  return name.trimEnd();
+}
+
 function parsePositionData(value: unknown): PositionData | null {
   if (!isPlainObject(value)) return null;
 
@@ -141,7 +161,7 @@ function parsePlaneSnapshot(value: unknown): PlaneSnapshot | null {
   if (id === null || id.length === 0 || color === null || name === null || position === null) {
     return null;
   }
-  return { id, color, name, ...position };
+  return { id, color, name: sanitizePlayerName(name), ...position };
 }
 
 function parsePlaneRecord(value: unknown): Record<string, PlaneSnapshot> | null {
@@ -186,7 +206,7 @@ export function parseClientMessage(value: unknown): ClientMessage | null {
     if (!isPlainObject(value.data) || typeof value.data.name !== 'string') return null;
     return {
       type: 'setName',
-      data: { name: value.data.name.trim().slice(0, MULTIPLAYER_LIMITS.MAX_NAME_LENGTH) },
+      data: { name: sanitizePlayerName(value.data.name) },
     };
   }
 

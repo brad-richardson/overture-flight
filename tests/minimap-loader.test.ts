@@ -22,11 +22,13 @@ const plane = (lat: number): PlaneState => ({
 function fakeModule(): MinimapModule & {
   initMinimap: ReturnType<typeof vi.fn>;
   updateMinimap: ReturnType<typeof vi.fn>;
+  updateMinimapPlayers: ReturnType<typeof vi.fn>;
   openMinimap: ReturnType<typeof vi.fn>;
 } {
   return {
     initMinimap: vi.fn(),
     updateMinimap: vi.fn(),
+    updateMinimapPlayers: vi.fn(),
     openMinimap: vi.fn(),
   };
 }
@@ -80,6 +82,25 @@ describe('lazy minimap controller', () => {
 
     expect(module.updateMinimap).toHaveBeenCalledTimes(1);
     expect(module.updateMinimap).toHaveBeenCalledWith(latestPlane);
+  });
+
+  it('forwards other players once loaded, starting with the latest known set', async () => {
+    const module = fakeModule();
+    const controller = new LazyMinimapController({
+      loadModule: async () => module,
+      onTeleport: vi.fn(),
+    });
+    controller.updateRemotePlayers([plane(1), plane(2)]);
+    const latest = [plane(3)];
+    controller.updateRemotePlayers(latest);
+    expect(module.updateMinimapPlayers).not.toHaveBeenCalled();
+
+    await controller.activate();
+    expect(module.updateMinimapPlayers).toHaveBeenCalledOnce();
+    expect(module.updateMinimapPlayers).toHaveBeenCalledWith(latest);
+
+    controller.updateRemotePlayers([]);
+    expect(module.updateMinimapPlayers).toHaveBeenLastCalledWith([]);
   });
 
   it('coalesces double activation while loading', async () => {

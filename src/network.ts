@@ -4,16 +4,31 @@ import { updateConnectionStatus } from './ui.js';
 import type { PlaneState } from './plane.js';
 import {
   parseServerMessage,
+  type ClientMessage,
+  type PositionData,
   type ServerMessage,
 } from './multiplayer-protocol.js';
+import { PositionUpdateGate } from './position-update-gate.js';
 
 // WebSocket readyState constants (not available in ES modules)
 const WS_OPEN = 1;
 
 let socket: PartySocket | null = null;
-let lastSendTime = 0;
+const positionGate = new PositionUpdateGate({
+  updateInterval: NETWORK.UPDATE_RATE,
+  keepaliveInterval: NETWORK.KEEPALIVE_INTERVAL,
+});
 let isConnected = false;
 let hasEverConnected = false;
+
+/**
+ * Send a message if the socket is open
+ */
+function send(message: ClientMessage): boolean {
+  if (!socket || socket.readyState !== WS_OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}
 
 /**
  * Welcome message from server
@@ -63,6 +78,7 @@ export interface NetworkCallbacks {
 export interface Connection {
   sendPosition: (planeState: PlaneState) => void;
   sendTeleport: (lat: number, lng: number) => void;
+  sendName: (name: string) => void;
   isConnected: () => boolean;
   close: () => void;
 }
@@ -84,6 +100,8 @@ export function createConnection(roomId: string, callbacks: NetworkCallbacks): C
   socket.addEventListener('open', () => {
     const wasConnected = isConnected;
     isConnected = true;
+    // Every connection starts from the server's spawn state.
+    positionGate.reset();
     updateConnectionStatus('connected');
 
     if (wasConnected === false && hasEverConnected && callbacks.onReconnect) {
@@ -142,39 +160,30 @@ export function createConnection(roomId: string, callbacks: NetworkCallbacks): C
 
   return {
     /**
-     * Send position update to server (throttled)
+     * Send position update to server (throttled, and skipped while unchanged)
      */
     sendPosition: (planeState: PlaneState): void => {
-      const now = Date.now();
-      if (now - lastSendTime < NETWORK.UPDATE_RATE) return;
-      lastSendTime = now;
-
-      if (socket && socket.readyState === WS_OPEN) {
-        socket.send(JSON.stringify({
-          type: 'position',
-          data: {
-            lat: planeState.lat,
-            lng: planeState.lng,
-            altitude: planeState.altitude,
-            heading: planeState.heading,
-            pitch: planeState.pitch,
-            roll: planeState.roll,
-            speed: planeState.speed,
-          },
-        }));
-      }
+      const now = performance.now();
+      const { lat, lng, altitude, heading, pitch, roll, speed } = planeState;
+      const data: PositionData = { lat, lng, altitude, heading, pitch, roll, speed };
+      if (!positionGate.shouldSend(data, now)) return;
+      if (send({ type: 'position', data })) positionGate.markSent(data, now);
     },
 
     /**
      * Send teleport notification
      */
     sendTeleport: (lat: number, lng: number): void => {
-      if (socket && socket.readyState === WS_OPEN) {
-        socket.send(JSON.stringify({
-          type: 'teleport',
-          data: { lat, lng },
-        }));
-      }
+      send({ type: 'teleport', data: { lat, lng } });
+      // The server resets altitude and attitude, so follow up with the real ones.
+      positionGate.reset();
+    },
+
+    /**
+     * Send the local player's display name
+     */
+    sendName: (name: string): void => {
+      send({ type: 'setName', data: { name } });
     },
 
     /**
@@ -208,6 +217,7 @@ function createDisconnectedInterface(): Connection {
   return {
     sendPosition: (): void => {},
     sendTeleport: (): void => {},
+    sendName: (): void => {},
     isConnected: (): boolean => false,
     close: (): void => {},
   };

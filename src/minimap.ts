@@ -11,6 +11,7 @@ import {
 } from './geocoder.js';
 import { getOvertureSources } from './overture-sources.js';
 import type { PlaneState } from './plane.js';
+import { getPlayerListDisplayName } from './player-list-controller.js';
 import { setFeaturePickerEnabled, isFeaturePickerEnabled } from './feature-picker.js';
 
 // PMTiles protocol instance - stored at module level for proper lifecycle management
@@ -74,6 +75,7 @@ const CARTO_COLORS = {
 let map: maplibregl.Map | null = null;
 let planeMarker: maplibregl.Marker | null = null;
 let targetMarker: maplibregl.Marker | null = null;
+const playerMarkers = new Map<string, maplibregl.Marker>(); // remote player id -> marker
 let isFollowing = true;
 let isOpen = false;
 let isMapInitialized = false; // Defer map creation until first open
@@ -115,6 +117,20 @@ function createPlaneMarkerElement(): HTMLElement {
   rotator.className = 'minimap-plane-rotator';
   container.appendChild(rotator);
 
+  return container;
+}
+
+/**
+ * Creates a remote player's marker: a smaller plane marker with a name under it.
+ *
+ * @returns The marker container element
+ */
+function createPlayerMarkerElement(): HTMLElement {
+  const container = createPlaneMarkerElement();
+  container.classList.add('minimap-player-marker');
+  const name = document.createElement('span');
+  name.className = 'minimap-player-name';
+  container.appendChild(name);
   return container;
 }
 
@@ -953,6 +969,41 @@ export function updateMinimap(planeState: PlaneState): void {
   if (isFollowing) {
     map.setCenter([planeState.lng, planeState.lat]);
     updateCoordsDisplay(planeState.lng, planeState.lat);
+  }
+}
+
+/**
+ * Updates the markers for other players, adding and removing them as needed.
+ *
+ * @param remotePlayers - Current states of every player except the local one
+ */
+export function updateMinimapPlayers(remotePlayers: readonly PlaneState[]): void {
+  if (!map || !isOpen) return;
+
+  const currentIds = new Set(remotePlayers.map(player => player.id));
+  for (const [id, marker] of playerMarkers) {
+    if (currentIds.has(id)) continue;
+    marker.remove();
+    playerMarkers.delete(id);
+  }
+
+  for (const player of remotePlayers) {
+    let marker = playerMarkers.get(player.id);
+    if (!marker) {
+      marker = new maplibregl.Marker({ element: createPlayerMarkerElement(), anchor: 'center' })
+        .setLngLat([player.lng, player.lat])
+        .addTo(map);
+      playerMarkers.set(player.id, marker);
+    }
+    marker.setLngLat([player.lng, player.lat]);
+
+    const element = marker.getElement();
+    element.style.setProperty('--marker-color', player.color);
+    const rotator = element.querySelector('.minimap-plane-rotator') as HTMLElement | null;
+    if (rotator) rotator.style.transform = `rotate(${player.heading}deg)`;
+    const name = element.querySelector('.minimap-player-name');
+    const displayName = getPlayerListDisplayName(player.id, player.name, false);
+    if (name && name.textContent !== displayName) name.textContent = displayName;
   }
 }
 

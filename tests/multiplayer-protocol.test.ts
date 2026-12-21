@@ -8,6 +8,7 @@ import {
   parseClientMessage,
   parseServerMessage,
   reconstructPlaneRecord,
+  sanitizePlayerName,
   type ConnectionProtocolState,
   type PlaneSnapshot,
 } from '../src/multiplayer-protocol.js';
@@ -69,6 +70,26 @@ describe('multiplayer message validation', () => {
       type: 'playerLeft',
       id: 'x'.repeat(MULTIPLAYER_LIMITS.MAX_ID_LENGTH + 1),
     })).toBeNull();
+  });
+
+  it('strips control, invisible, and direction-changing characters from names', () => {
+    expect(sanitizePlayerName('  Ada\n\tLovelace  ')).toBe('Ada Lovelace');
+    expect(sanitizePlayerName('a\u202Eb\u200Bc\u0000d')).toBe('abc d');
+    expect(sanitizePlayerName('a \u200B b')).toBe('a b');
+    expect(sanitizePlayerName('\u200B \u2066')).toBe('');
+    expect(sanitizePlayerName('\uD83D')).toBe('');
+    // Markup is ordinary text here; the UI only ever renders names as text.
+    expect(sanitizePlayerName('<b>Zoë</b> 🛩')).toBe('<b>Zoë</b> 🛩');
+  });
+
+  it('never splits a character when shortening a name', () => {
+    const name = sanitizePlayerName('x'.repeat(MULTIPLAYER_LIMITS.MAX_NAME_LENGTH - 1) + '🛩');
+    expect(name).toBe('x'.repeat(MULTIPLAYER_LIMITS.MAX_NAME_LENGTH - 1));
+  });
+
+  it('cleans names relayed by servers that do not', () => {
+    expect(parseServerMessage({ type: 'playerUpdated', player: { ...plane, name: 'a\u202Eb' } }))
+      .toMatchObject({ player: { name: 'ab' } });
   });
 
   it('measures UTF-8 payload bytes rather than string code units', () => {

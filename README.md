@@ -27,9 +27,10 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 - **Collision detection** - Crash into buildings or terrain triggers respawn
 
 ### Multiplayer
-- **Real-time sync** - Position updates at 20Hz via PartyKit WebSocket
+- **Real-time sync** - Position updates at up to 20Hz via PartyKit WebSocket, sent only when something changed
+- **Player names** - Set your name in the player list; it appears above your plane for other pilots
 - **Player colors** - 8 distinct colors automatically assigned to players
-- **Player list** - See all connected pilots in the UI
+- **Player list and map** - See all connected pilots in the UI and on the minimap
 
 ### Performance
 - **WebGPU & WebGL** - Supports both renderers with optimized shaders
@@ -107,11 +108,16 @@ src/
 ├── collision.ts               # Ground/building collision detection
 ├── sky.ts                     # Sky dome and atmosphere
 ├── network.ts                 # PartyKit WebSocket client
+├── multiplayer-protocol.ts    # Message validation shared with the server
+├── position-update-gate.ts    # Skips unchanged position updates
 ├── interpolation.ts           # Smooth multiplayer movement
+├── player-labels.ts           # Name labels above other planes
+├── player-name.ts             # Local player name field and storage
 ├── minimap.ts                 # MapLibre-based minimap
 ├── feature-picker.ts          # Click detection on 3D features
 ├── feature-modal.ts           # Property display UI
 ├── mobile-controls.ts         # Touch controls for mobile
+├── keyboard-target.ts         # Keeps typing in form controls from flying the plane
 ├── ui.ts                      # HUD, search, player list
 ├── constants.ts               # Configuration values
 │

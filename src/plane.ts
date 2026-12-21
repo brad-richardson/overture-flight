@@ -1,5 +1,6 @@
 import { FLIGHT, DEFAULT_LOCATION } from './constants.js';
 import { clampMercatorLatitude, normalizeGeoCoordinates, normalizeLongitude } from './geo.js';
+import { isFormControlKey } from './keyboard-target.js';
 
 /**
  * Plane state interface
@@ -132,6 +133,7 @@ function resetAllInputs(): void {
  */
 export function initControls(): void {
   document.addEventListener('keydown', (e) => {
+    if (isFormControlKey(e.target, e.code)) return;
     handleKeyChange(e.code, true);
   });
 
@@ -282,6 +284,13 @@ export function getPlaneState(): PlaneState {
 export function setPlaneIdentity(id: string, color: string): void {
   planeState.id = id;
   planeState.color = color;
+}
+
+/**
+ * Set the local player's display name
+ */
+export function setPlaneName(name: string): void {
+  planeState.name = name;
 }
 
 /**

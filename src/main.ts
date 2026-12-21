@@ -4,6 +4,7 @@ import {
   updatePlane,
   getPlaneState,
   setPlaneIdentity,
+  setPlaneName,
   teleportPlane,
   setMobileInput,
   setPlaneAltitude,
@@ -49,6 +50,8 @@ import { initMobileControls, getJoystickState, getThrottleState } from './mobile
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
 import { setPlayerTarget, updateInterpolation, getInterpolatedState, removeInterpolatedPlayer } from './interpolation.js';
+import { removePlayerLabel, updatePlayerLabel } from './player-labels.js';
+import { initPlayerNameInput, loadPlayerName } from './player-name.js';
 import * as THREE from 'three';
 import { cancelWorkerTasksForWorldChange } from './workers/index.js';
 import { TileLifecycleCoordinator } from './tile-lifecycle-coordinator.js';
@@ -291,6 +294,36 @@ function removeKnownPlayer(id: string): void {
   players.delete(id);
   removeInterpolatedPlayer(id);
   removePlaneMesh(id);
+  removePlayerLabel(id);
+}
+
+/** Current interpolated states of every player except the local one. */
+function getRemotePlayers(): PlaneState[] {
+  const remotePlayers: PlaneState[] = [];
+  for (const id of players.keys()) {
+    const interpolated = id === localId ? null : getInterpolatedState(id);
+    if (interpolated) remotePlayers.push(interpolated);
+  }
+  return remotePlayers;
+}
+
+/** Move remote planes and their name labels. Call after the camera has moved. */
+function updateRemotePlayers(deltaTime: number): PlaneState[] {
+  updateInterpolation(deltaTime);
+  const remotePlayers = getRemotePlayers();
+  for (const player of remotePlayers) {
+    updatePlaneMesh(player, player.id, player.color, deltaTime);
+    updatePlayerLabel(player);
+  }
+  return remotePlayers;
+}
+
+/** Apply a new local name everywhere it is shown. */
+function handleNameChange(name: string): void {
+  setPlaneName(name);
+  players.set(localId, getPlaneState());
+  refreshPlayerList();
+  connection?.sendName(name);
 }
 
 // Tile meshes tracking
@@ -629,15 +662,7 @@ function gameLoop(time: number): void {
       followPlane(planeState);
 
       // Keep updating remote players and rendering during pause
-      updateInterpolation(cappedDelta);
-      for (const [id] of players) {
-        if (id !== localId) {
-          const interpolated = getInterpolatedState(id);
-          if (interpolated) {
-            updatePlaneMesh(interpolated, id, interpolated.color, cappedDelta);
-          }
-        }
-      }
+      updateRemotePlayers(cappedDelta);
 
       updateSkySystem(cappedDelta);
       render();
@@ -696,18 +721,8 @@ function gameLoop(time: number): void {
   // Update camera to follow plane
   followPlane(planeState);
 
-  // Update interpolation for remote players
-  updateInterpolation(cappedDelta);
-
-  // Update remote player meshes with interpolated positions
-  for (const [id] of players) {
-    if (id !== localId) {
-      const interpolated = getInterpolatedState(id);
-      if (interpolated) {
-        updatePlaneMesh(interpolated, id, interpolated.color, cappedDelta);
-      }
-    }
-  }
+  // Update remote players with interpolated positions
+  const remotePlayers = updateRemotePlayers(cappedDelta);
 
   // Update local plane mesh
   if (localId) {
@@ -724,7 +739,7 @@ function gameLoop(time: number): void {
   // Throttle minimap updates
   if (time - lastMinimapUpdateTime >= MINIMAP_UPDATE_INTERVAL) {
     lastMinimapUpdateTime = time;
-    updateLazyMinimap(planeState);
+    updateLazyMinimap(planeState, remotePlayers);
   }
 
   // Update URL hash with current tile location
@@ -768,6 +783,9 @@ function handleWelcome(msg: WelcomeMessage): void {
   localId = msg.id;
   localColor = msg.color || '#3b82f6';
   setPlaneIdentity(msg.id, msg.color);
+  // The server does not remember names between connections.
+  const { name } = getPlaneState();
+  if (name) connection?.sendName(name);
 
   // Add existing players
   if (msg.planes) {
@@ -1098,6 +1116,9 @@ async function init(): Promise<void> {
     localId = generateLocalId();
     localColor = PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
     setPlaneIdentity(localId, localColor);
+    const playerName = loadPlayerName();
+    setPlaneName(playerName);
+    initPlayerNameInput(playerName, handleNameChange);
     players.set(localId, getPlaneState());
     refreshPlayerList();
 

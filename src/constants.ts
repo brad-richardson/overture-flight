@@ -66,11 +66,13 @@ export const CAMERA: CameraConfig = {
 // this cadence for control messages and network jitter.
 export interface NetworkConfig {
   UPDATE_RATE: number;
+  KEEPALIVE_INTERVAL: number;
   INTERPOLATION_SPEED: number;
 }
 
 export const NETWORK: NetworkConfig = {
   UPDATE_RATE: 50,         // ms between position updates (20Hz)
+  KEEPALIVE_INTERVAL: 15_000, // ms before resending an unchanged position, so proxies keep the socket open
   INTERPOLATION_SPEED: 10, // interpolation speed factor (higher = faster)
 };
 

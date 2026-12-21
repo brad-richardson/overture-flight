@@ -26,6 +26,31 @@
       height: 100%;
     }
 
+    /* Name labels above other planes */
+    #player-labels {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .player-label {
+      position: absolute;
+      top: 0;
+      left: 0;
+      max-width: 180px;
+      padding: 2px 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: white;
+      background: rgba(0, 0, 0, 0.6);
+      border-bottom: 2px solid transparent;
+      border-radius: 4px;
+      font-size: 12px;
+      will-change: transform;
+    }
+
     #hud {
       position: absolute;
       top: 20px;
@@ -288,7 +313,7 @@
     .minimap-plane-rotator {
       width: 100%;
       height: 100%;
-      background: #3b82f6;
+      background-color: var(--marker-color, #3b82f6);
       border: 2px solid white;
       border-radius: 50%;
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
@@ -305,7 +330,31 @@
       height: 0;
       border-left: 6px solid transparent;
       border-right: 6px solid transparent;
-      border-bottom: 10px solid #3b82f6;
+      border-bottom: 10px solid var(--marker-color, #3b82f6);
+    }
+
+    /* Other players: smaller, named, and transparent to clicks on the map */
+    .minimap-player-marker {
+      width: 16px;
+      height: 16px;
+      pointer-events: none;
+    }
+
+    .minimap-player-name {
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      transform: translateX(-50%);
+      margin-top: 4px;
+      max-width: 160px;
+      padding: 1px 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: white;
+      background: rgba(0, 0, 0, 0.7);
+      border-radius: 4px;
+      font-size: 11px;
     }
 
     /* Teleport target marker */
@@ -395,6 +444,25 @@
       max-height: 150px;
       overflow-y: auto;
       overflow-x: hidden;
+    }
+
+    #player-list li span:last-child {
+      overflow-wrap: anywhere;
+    }
+
+    #player-name-input {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px 8px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      color: white;
+      font: inherit;
+    }
+
+    #player-name-input::placeholder {
+      color: rgba(255, 255, 255, 0.5);
     }
 
     #player-list::-webkit-scrollbar {
@@ -886,6 +954,7 @@
 </head>
 <body>
   <div id="map"></div>
+  <div id="player-labels"></div>
 
   <div id="hud">
     <div class="stat">
@@ -971,6 +1040,7 @@
     </div>
     <h3>Players Online</h3>
     <ul id="player-list"></ul>
+    <input type="text" id="player-name-input" maxlength="20" placeholder="Set your name" aria-label="Your player name" autocomplete="off" spellcheck="false" enterkeyhint="done" />
   </div>
 
   <div id="controls-help">

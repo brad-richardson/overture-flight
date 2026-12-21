@@ -6,6 +6,7 @@ export type TeleportHandler = (lat: number, lng: number) => void;
 export interface MinimapModule {
   initMinimap(onTeleport: TeleportHandler): void | Promise<void>;
   updateMinimap(planeState: PlaneState): void;
+  updateMinimapPlayers(remotePlayers: readonly PlaneState[]): void;
   openMinimap(): void;
 }
 
@@ -20,6 +21,7 @@ export class LazyMinimapController {
   private module: MinimapModule | null = null;
   private activation: Promise<void> | null = null;
   private latestPlaneState: PlaneState | null = null;
+  private latestRemotePlayers: readonly PlaneState[] = [];
   private status: MinimapLoadStatus = 'idle';
   private onTeleport: TeleportHandler;
 
@@ -38,6 +40,11 @@ export class LazyMinimapController {
   updatePlaneState(planeState: PlaneState): void {
     this.latestPlaneState = planeState;
     this.module?.updateMinimap(planeState);
+  }
+
+  updateRemotePlayers(remotePlayers: readonly PlaneState[]): void {
+    this.latestRemotePlayers = remotePlayers;
+    this.module?.updateMinimapPlayers(remotePlayers);
   }
 
   activate(): Promise<void> {
@@ -59,6 +66,7 @@ export class LazyMinimapController {
         const module = await this.options.loadModule();
         await module.initMinimap((lat, lng) => this.onTeleport(lat, lng));
         if (this.latestPlaneState) module.updateMinimap(this.latestPlaneState);
+        module.updateMinimapPlayers(this.latestRemotePlayers);
         module.openMinimap();
         this.module = module;
         this.setStatus('ready');
@@ -137,8 +145,12 @@ export function initLazyMinimap(onTeleport: TeleportHandler): void {
 }
 
 /** Store state cheaply before load and forward it once the minimap is ready. */
-export function updateLazyMinimap(planeState: PlaneState): void {
+export function updateLazyMinimap(
+  planeState: PlaneState,
+  remotePlayers: readonly PlaneState[]
+): void {
   binding?.controller.updatePlaneState(planeState);
+  binding?.controller.updateRemotePlayers(remotePlayers);
 }
 
 function disposeLazyMinimapBinding(): void {

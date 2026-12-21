@@ -12,7 +12,7 @@ export function getPlayerListDisplayName(
   name: string,
   isLocal: boolean
 ): string {
-  if (name) return name;
+  if (name) return isLocal ? `${name} (You)` : name;
   const shortId = id.slice(-4);
   return isLocal ? `You (${shortId})` : `Player ${shortId}`;
 }
