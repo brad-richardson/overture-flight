@@ -1,5 +1,6 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { Protocol } from 'pmtiles';
 import { LOCATIONS } from './constants.js';
 import {
@@ -12,6 +13,9 @@ import {
 import { getOvertureSources } from './overture-sources.js';
 import type { PlaneState } from './plane.js';
 import { setFeaturePickerEnabled, isFeaturePickerEnabled } from './feature-picker.js';
+
+// MapLibre 6 cannot find its worker file inside a bundle, so tell it where it is.
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 // PMTiles protocol instance - stored at module level for proper lifecycle management
 let pmtilesProtocol: Protocol | null = null;

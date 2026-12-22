@@ -56,7 +56,7 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 
 ### Prerequisites
 
-- Node.js 20 or newer
+- Node.js 22.12 or newer (24 recommended)
 - npm
 
 ### Installation

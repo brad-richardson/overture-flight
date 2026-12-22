@@ -21,7 +21,7 @@ interface ImportMeta {
 
 // Mapbox vector-tile types
 declare module '@mapbox/vector-tile' {
-  import Pbf from 'pbf';
+  import { PbfReader } from 'pbf';
 
   export interface VectorTileFeature {
     extent: number;
@@ -48,6 +48,6 @@ declare module '@mapbox/vector-tile' {
 
   export class VectorTile {
     layers: Record<string, VectorTileLayer>;
-    constructor(pbf: Pbf);
+    constructor(pbf: PbfReader);
   }
 }
