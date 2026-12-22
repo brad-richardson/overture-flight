@@ -121,6 +121,7 @@ export const ELEVATION: ElevationConfig = {
 // Renders vector tiles (land, water, roads) to cached textures
 export interface GroundTextureConfig {
   TEXTURE_SIZE: number;           // Texture resolution (width and height in pixels)
+  ROAD_FIELD_SIZE: number;        // Resolution of the road field that goes with it
   CACHE_MAX_SIZE: number;         // Maximum number of textures to cache
   CACHE_DISPOSE_THRESHOLD: number; // Start evicting when cache reaches this size
   TERRAIN_QUAD_SEGMENTS: number;  // Subdivisions for terrain-following quads
@@ -129,12 +130,15 @@ export interface GroundTextureConfig {
 }
 
 export const GROUND_TEXTURE: GroundTextureConfig = {
-  TEXTURE_SIZE: IS_MOBILE ? 512 : 1024,
+  // Roads need the detail and take half the bytes per pixel, so they get the
+  // larger texture. Together both cost about as much as one at road resolution.
+  TEXTURE_SIZE: IS_MOBILE ? 384 : 768,
+  ROAD_FIELD_SIZE: IS_MOBILE ? 512 : 1024,
   CACHE_MAX_SIZE: IS_MOBILE ? 20 : 32,
   CACHE_DISPOSE_THRESHOLD: IS_MOBILE ? 15 : 24,
   TERRAIN_QUAD_SEGMENTS: IS_MOBILE ? 8 : 16,
   ENABLED: true,
-  SKIP_NEIGHBOR_TILES: IS_MOBILE ? true : false,
+  SKIP_NEIGHBOR_TILES: true,        // Source tiles overlap a little, so neighbors add nothing visible
 };
 
 // Expanded terrain settings (Z14 terrain-only outer ring)

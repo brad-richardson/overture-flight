@@ -6,14 +6,17 @@
  * - No structured clone for feature arrays (they never leave the worker)
  * - Only ImageBitmap transferred back (zero-copy)
  * - PMTiles fetch happens in worker thread (no main thread blocking)
- * - Loads lower-zoom water (z10) and land_cover (z12) for background coverage
  */
 
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import type { WorkerResponse, TileBounds, ParsedFeature } from './types.js';
+import type { RenderedGround, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
 import { renderTileTextureToCanvas } from './offscreen-renderer.js';
+import { isPaintedInfrastructure } from './ground-surfaces.js';
+import { buildRoadField } from './road-field.js';
+import { AIRPORT_LINE_CLASSES, collectRoadLines } from './road-style.js';
+import { compressBytes } from '../compress-bytes.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { parseVectorTileLayers, type FeaturePredicate } from './mvt-layer-parser.js';
 import {
@@ -22,26 +25,20 @@ import {
   type ParsedSourceKind,
 } from './parsed-source-tile.js';
 
-// `infrastructure` is decoded for airport pavement (runways/taxiways/aprons),
-// but it also carries high-volume features we never draw (power poles, fences,
-// crossings, benches). keepBaseFeature filters it to airport features before the
-// expensive geometry decode (toGeoJSON), so most tiles skip that decode for the
-// layer; only the cheaper per-feature property read is still paid to filter.
+// `infrastructure` is decoded for pavement, piers and airports, but it also
+// carries high-volume features we never draw (power poles, fences, crossings,
+// benches). keepBaseFeature drops those before the expensive geometry decode
+// (toGeoJSON); only the cheaper per-feature property read is still paid.
 const BASE_LAYER_NAMES = ['land', 'land_use', 'land_cover', 'water', 'infrastructure'] as const;
 const WATER_LAYER_NAMES = ['water'] as const;
 const TRANSPORTATION_LAYER_NAMES = ['segment'] as const;
 
-// Airport classes we render into the ground texture (lines + pavement polygons).
-const AIRPORT_RENDER_CLASSES = new Set([
-  'runway', 'taxiway', 'taxilane', 'stopway', 'apron', 'helipad',
-]);
-
-/** Keep every base-layer feature except non-airport `infrastructure`. */
+/** Drop features the ground never shows: street furniture and single trees. */
 const keepBaseFeature: FeaturePredicate = (layerName, properties) => {
+  if (layerName === 'land') return properties.class !== 'tree' && properties.class !== 'shrub';
   if (layerName !== 'infrastructure') return true;
-  return properties.subtype === 'airport'
-    && typeof properties.class === 'string'
-    && AIRPORT_RENDER_CLASSES.has(properties.class);
+  return isPaintedInfrastructure(properties)
+    || (typeof properties.class === 'string' && AIRPORT_LINE_CLASSES.includes(properties.class));
 };
 const PARSED_SOURCE_TILE_CACHE_SIZE = 64;
 
@@ -87,6 +84,7 @@ interface FullPipelineRequest {
     includeNeighbors: boolean;
     includeTransportation: boolean;
     persistTexture: boolean;
+    roadFieldSize: number;
   };
 }
 
@@ -357,8 +355,9 @@ async function loadLowerZoomWater(
 }
 
 /**
- * Load base features for a tile (and optionally neighbors)
- * Also loads lower-zoom water and land_cover for background coverage
+ * Load base features for a tile (and optionally neighbors).
+ * Lower zooms only stand in for a missing tile. They repeat the same features
+ * with rougher outlines, which would spill over the detailed ones.
  */
 async function loadBaseFeatures(
   tileX: number,
@@ -371,9 +370,13 @@ async function loadBaseFeatures(
   const sourceIdentity = basePMTilesUrl;
   const sourceMaxZoom = baseMaxZoom;
 
+  const detailTile = mapTileToSourceZoom(tileX, tileY, tileZ, sourceMaxZoom);
+  const detail = loadParsedSourceTile(
+    source, 'base', sourceIdentity, detailTile, BASE_LAYER_NAMES, keepBaseFeature
+  );
   // Start all fetches in parallel
   const promises: Promise<ParsedFeature[]>[] = [];
-  const scheduledBaseTiles = new Set<string>();
+  const scheduledBaseTiles = new Set<string>([tileKey(detailTile)]);
 
   const scheduleBaseTile = (tile: SourceTileCoordinates): void => {
     const key = tileKey(tile);
@@ -392,19 +395,7 @@ async function loadBaseFeatures(
     );
   };
 
-  // 1. Load lower-zoom water for ocean coverage (loads z10, z8, z6 and merges results)
-  promises.push(loadLowerZoomWater(tileX, tileY, tileZ));
-
-  // 2. Load lower-zoom base features for land_cover background (z12)
-  const lowerZoom = Math.min(sourceMaxZoom, Math.max(10, tileZ - 2));
-  if (lowerZoom < tileZ) {
-    scheduleBaseTile(mapTileToSourceZoom(tileX, tileY, tileZ, lowerZoom));
-  }
-
-  // 3. Load the highest-detail source tile that covers the center tile
-  scheduleBaseTile(mapTileToSourceZoom(tileX, tileY, tileZ, sourceMaxZoom));
-
-  // 4. Load neighbor tiles if requested
+  // Load neighbor tiles if requested
   if (includeNeighbors) {
     for (const { x, y, dx, dy } of getWrappedTileNeighborhood(
       tileX,
@@ -420,16 +411,21 @@ async function loadBaseFeatures(
     }
   }
 
-  // Wait for all fetches and merge in order (lower zoom first for background)
-  const results = await Promise.all(promises);
-
-  // Merge: lower zoom water -> lower zoom base -> center tile -> neighbors
-  const features: ParsedFeature[] = [];
-  for (const result of results) {
-    features.push(...result);
+  const [center, ...neighbors] = await Promise.all([detail, ...promises]);
+  if (center.length === 0) {
+    const coarse = await loadParsedSourceTile(
+      source,
+      'base',
+      sourceIdentity,
+      mapTileToSourceZoom(tileX, tileY, tileZ, Math.max(0, detailTile.z - 1)),
+      BASE_LAYER_NAMES,
+      keepBaseFeature
+    );
+    neighbors.unshift(await loadLowerZoomWater(tileX, tileY, tileZ), coarse);
   }
 
-  return features;
+  // One merged list. Avoid push(...tile): a dense tile can overflow the stack.
+  return neighbors.length === 0 ? center : center.concat(...neighbors);
 }
 
 /**
@@ -474,8 +470,9 @@ async function renderFullPipeline(
   transportationPMTilesUrl: string,
   includeNeighbors: boolean,
   includeTransportation: boolean,
-  persistTexture: boolean
-): Promise<{ bitmap: ImageBitmap; blob?: Blob }> {
+  persistTexture: boolean,
+  roadFieldSize: number
+): Promise<RenderedGround> {
   // Initialize PMTiles if needed
   await initializePMTiles(basePMTilesUrl, transportationPMTilesUrl);
 
@@ -490,17 +487,24 @@ async function renderFullPipeline(
 
   // Create OffscreenCanvas and render
   const canvas = new OffscreenCanvas(textureSize, textureSize);
-  renderTileTextureToCanvas(canvas, baseFeatures, transportFeatures, bounds);
+  const roadLines = collectRoadLines(baseFeatures, transportFeatures);
+  renderTileTextureToCanvas(canvas, baseFeatures, bounds, roadFieldSize > 0 ? [] : roadLines);
+  const roads = roadFieldSize > 0 ? buildRoadField(roadLines, bounds, roadFieldSize) : undefined;
 
   let blob: Blob | undefined;
+  let roadsBlob: Blob | undefined;
   if (persistTexture) {
     try {
-      blob = await canvas.convertToBlob({ type: 'image/png' });
+      [blob, roadsBlob] = await Promise.all([
+        canvas.convertToBlob({ type: 'image/png' }),
+        roads && compressBytes(roads),
+      ]);
     } catch (error) {
+      blob = undefined;
       console.warn('[FullPipelineWorker] Texture persistence encode failed', error);
     }
   }
-  return { bitmap: canvas.transferToImageBitmap(), blob };
+  return { bitmap: canvas.transferToImageBitmap(), roads, blob, roadsBlob };
 }
 
 /**
@@ -555,6 +559,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           includeNeighbors,
           includeTransportation,
           persistTexture,
+          roadFieldSize,
         } = request.payload;
 
         const result = await renderFullPipeline(
@@ -566,7 +571,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           transportationPMTilesUrl,
           includeNeighbors,
           includeTransportation,
-          persistTexture
+          persistTexture,
+          roadFieldSize
         );
 
         const response: WorkerResponse = {
@@ -574,7 +580,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           id: request.id,
           result,
         };
-        self.postMessage(response, { transfer: [result.bitmap] });
+        self.postMessage(response, {
+          transfer: result.roads ? [result.bitmap, result.roads.buffer] : [result.bitmap],
+        });
         break;
       }
 

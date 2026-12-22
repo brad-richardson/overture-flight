@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import type { GroundTileData } from './types.js';
 import { TileTextureCache } from './tile-texture-cache.js';
 import { TerrainQuad } from './terrain-quad.js';
+import { createGroundTexture } from './ground-tile-texture.js';
+import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
-import { getElevationDataForTile } from '../elevation.js';
-import { getScene, getRendererType } from '../scene.js';
-import { GROUND_TEXTURE, ELEVATION } from '../constants.js';
+import { getScene } from '../scene.js';
+import { decompressBytes } from '../compress-bytes.js';
+import { GROUND_TEXTURE } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -119,6 +121,7 @@ async function createGroundForTileInner(
     baseSource: overtureSources.base,
     transportationSource: overtureSources.transportation,
     textureSize: GROUND_TEXTURE.TEXTURE_SIZE,
+    roadFieldSize: GROUND_TEXTURE.ROAD_FIELD_SIZE,
     includeNeighbors: !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES,
     includeTransportation: true,
     renderVersion: GROUND_TEXTURE_RENDER_VERSION,
@@ -132,16 +135,12 @@ async function createGroundForTileInner(
     try {
       const persistedTexture = await getCachedTexture(key, persistentCacheNamespace);
       if (persistedTexture) {
-        // Reconstruct Three.js texture from cached blob
-        const bitmap = await blobToImageBitmap(persistedTexture.blob);
-        const restoredTexture = new THREE.Texture(bitmap);
-        restoredTexture.flipY = false;
-        restoredTexture.minFilter = THREE.LinearMipmapLinearFilter;
-        restoredTexture.magFilter = THREE.LinearFilter;
-        restoredTexture.generateMipmaps = true;
-        restoredTexture.colorSpace = THREE.SRGBColorSpace;
-        restoredTexture.needsUpdate = true;
-        texture = restoredTexture as unknown as THREE.CanvasTexture;
+        // Rebuild the texture from its compressed copies
+        const [bitmap, roads] = await Promise.all([
+          blobToImageBitmap(persistedTexture.blob),
+          decompressBytes(persistedTexture.roads),
+        ]);
+        texture = createGroundTexture({ bitmap, roads }, bounds);
 
         // Store in memory cache for faster subsequent access
         cache.set(key, texture, bounds);
@@ -176,31 +175,17 @@ async function createGroundForTileInner(
       overtureSources.transportation,
       !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES, // includeNeighbors
       true, // includeTransportation
-      isTextureCacheEnabled()
+      isTextureCacheEnabled(),
+      GROUND_TEXTURE.ROAD_FIELD_SIZE
     );
-    const { bitmap } = result;
-
-    if (result.blob) {
-      void cacheTexture(key, result.blob, bounds, persistentCacheNamespace);
+    if (result.blob && result.roadsBlob) {
+      void cacheTexture(key, result.blob, result.roadsBlob, bounds, persistentCacheNamespace);
     }
 
-    // Create texture from ImageBitmap
-    const workerTexture = new THREE.Texture(bitmap);
-    workerTexture.flipY = false;
-    workerTexture.minFilter = THREE.LinearMipmapLinearFilter;
-    workerTexture.magFilter = THREE.LinearFilter;
-    workerTexture.generateMipmaps = true;
-    workerTexture.colorSpace = THREE.SRGBColorSpace;
-    workerTexture.needsUpdate = true;
-
-    texture = workerTexture as unknown as THREE.CanvasTexture;
+    texture = createGroundTexture(result, bounds);
     profiler.endPhase(key, 'fullPipeline');
 
-    if (texture) {
-      cache.set(key, texture, bounds);
-    } else {
-      console.error(`Failed to create texture for tile ${key}: worker returned null`);
-    }
+    cache.set(key, texture, bounds);
   }
 
   // Create terrain-following quad
@@ -209,39 +194,9 @@ async function createGroundForTileInner(
 
   try {
     // Apply terrain elevation
-    if (ELEVATION.TERRAIN_ENABLED) {
-      profiler.startPhase(key, 'terrainElevation');
-
-      // GPU path: use vertex shader displacement
-      // Use integer tile math for deterministic elevation tile selection
-      // Ground tile is Z14, elevation is Z12, so shift by 2 bits (14 - 12 = 2)
-      const zoomDiff = tileZ - ELEVATION.ZOOM;
-      const elevTileX = tileX >> zoomDiff;
-      const elevTileY = tileY >> zoomDiff;
-
-      const elevationData = await getElevationDataForTile(elevTileX, elevTileY);
-      if (elevationData) {
-        // Use WebGPU or WebGL displacement path based on renderer type
-        const rendererType = getRendererType();
-        if (rendererType === 'webgpu') {
-          await quad.applyGPUDisplacementWebGPU(
-            elevationData.heights,
-            ELEVATION.TILE_SIZE,
-            elevationData.bounds,
-            ELEVATION.VERTICAL_EXAGGERATION
-          );
-        } else {
-          quad.applyGPUDisplacement(
-            elevationData.heights,
-            ELEVATION.TILE_SIZE,
-            elevationData.bounds, // Pass elevation tile bounds, not ground tile bounds
-            ELEVATION.VERTICAL_EXAGGERATION
-          );
-        }
-      }
-
-      profiler.endPhase(key, 'terrainElevation');
-    }
+    profiler.startPhase(key, 'terrainElevation');
+    await applyTileElevation(quad, tileX, tileY, tileZ, bounds);
+    profiler.endPhase(key, 'terrainElevation');
 
     // Apply ground texture
     if (!texture) {

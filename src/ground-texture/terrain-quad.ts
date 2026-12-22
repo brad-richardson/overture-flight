@@ -6,7 +6,10 @@ import {
   applyTerrainShader,
   createElevationDataTexture,
   removeTerrainShader,
+  setTerrainRoadField,
 } from './terrain-shader.js';
+import type { RoadFieldTexture } from './ground-shading.js';
+import { getRoadField } from './ground-tile-texture.js';
 import { disposeTexture } from '../renderer/texture-disposal.js';
 import { getElevationRange } from './terrain-derived-data.js';
 import {
@@ -41,7 +44,10 @@ export class TerrainQuad {
   private elevationTextureLease: ElevationTextureLease | null = null;
   private colorTexture: THREE.Texture | null = null;
   private materialType: TerrainMaterialType = 'standard';
-  private setColorTextureCallback: ((texture: THREE.Texture | null) => void) | null = null;
+  private setColorTextureCallback: ((
+    texture: THREE.Texture | null,
+    roads?: RoadFieldTexture | null
+  ) => void) | null = null;
   private disposed = false;
 
   constructor(bounds: TileBounds, segments: number = GROUND_TEXTURE.TERRAIN_QUAD_SEGMENTS) {
@@ -367,6 +373,7 @@ export class TerrainQuad {
           height: elevHeight,
         },
         colorTexture: existingColorTexture,
+        roads: existingColorTexture && getRoadField(existingColorTexture),
       });
 
       if (this.disposed) {
@@ -445,11 +452,12 @@ export class TerrainQuad {
 
     if (this.materialType === 'node' && this.setColorTextureCallback) {
       // WebGPU path: use colorNode via callback
-      this.setColorTextureCallback(texture);
+      this.setColorTextureCallback(texture, getRoadField(texture));
     } else {
       // WebGL path: use standard material .map property
-      (this.material as THREE.MeshStandardMaterial).map = texture;
-      this.material.needsUpdate = true;
+      const material = this.material as THREE.MeshStandardMaterial;
+      material.map = texture;
+      setTerrainRoadField(material, getRoadField(texture));
     }
   }
 

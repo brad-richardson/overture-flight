@@ -22,6 +22,16 @@ export interface ParsedFeature {
   layer: string;
 }
 
+/** Ground painted for one tile. */
+export interface RenderedGround {
+  bitmap: ImageBitmap;
+  /** Distance to the nearest road, if asked for. See road-field.ts. */
+  roads?: Uint8Array<ArrayBuffer>;
+  /** Compressed copies for the persistent cache, if asked for. */
+  blob?: Blob;
+  roadsBlob?: Blob;
+}
+
 /**
  * Scene origin for coordinate conversion
  * Used by geometry workers to convert geo coords to world coords
@@ -372,7 +382,7 @@ export type WorkerResponse =
   | {
       type: 'RENDER_TILE_TEXTURE_RESULT';
       id: string;
-      result: { bitmap: ImageBitmap; blob?: Blob };
+      result: RenderedGround;
     }
   | { type: 'CREATE_BASE_GEOMETRY_RESULT'; id: string; result: BaseGeometryResult }
   | { type: 'CREATE_BUILDING_GEOMETRY_RESULT'; id: string; result: CreateBuildingGeometryResult }

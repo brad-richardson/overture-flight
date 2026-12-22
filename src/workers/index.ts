@@ -6,6 +6,7 @@
 import type {
   WorkerRequest,
   WorkerResponse,
+  RenderedGround,
   CreateBaseGeometryPayload,
   CreateBuildingGeometryPayload,
   ParseMVTPayload,
@@ -1556,12 +1557,11 @@ export interface FullPipelinePayload {
   includeNeighbors: boolean;
   includeTransportation: boolean;
   persistTexture: boolean;
+  /** Return roads as a distance field of this size. 0 paints them instead. */
+  roadFieldSize: number;
 }
 
-export interface FullPipelineResult {
-  bitmap: ImageBitmap;
-  blob?: Blob;
-}
+export type FullPipelineResult = RenderedGround;
 
 /**
  * Worker pool for full-pipeline texture rendering
@@ -1879,7 +1879,8 @@ export class FullPipelineWorkerPool {
     transportationPMTilesUrl: string,
     includeNeighbors: boolean = true,
     includeTransportation: boolean = true,
-    persistTexture: boolean = false
+    persistTexture: boolean = false,
+    roadFieldSize: number = 0
   ): Promise<FullPipelineResult> {
     await this.initialize();
 
@@ -1905,6 +1906,7 @@ export class FullPipelineWorkerPool {
         includeNeighbors,
         includeTransportation,
         persistTexture,
+        roadFieldSize,
       },
     };
 

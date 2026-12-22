@@ -15,6 +15,8 @@ interface CachedTexture {
   key: string;
   /** PNG-encoded texture data */
   blob: Blob;
+  /** Compressed road field that belongs to the texture */
+  roads: Blob;
   /** Timestamp for LRU eviction */
   timestamp: number;
   /** Tile bounds for reference */
@@ -102,7 +104,7 @@ async function initDB(): Promise<IDBDatabase | null> {
 export async function getCachedTexture(
   tileKey: string,
   cacheNamespace: string
-): Promise<{ blob: Blob; bounds: CachedTexture['bounds'] } | null> {
+): Promise<{ blob: Blob; roads: Blob; bounds: CachedTexture['bounds'] } | null> {
   const database = await initDB();
   if (!database) {
     return null;
@@ -131,7 +133,7 @@ export async function getCachedTexture(
           }
           // Update timestamp for LRU (in separate transaction)
           updateTimestamp(key);
-          resolve({ blob: result.blob, bounds: result.bounds });
+          resolve({ blob: result.blob, roads: result.roads, bounds: result.bounds });
         } else {
           resolve(null);
         }
@@ -198,6 +200,7 @@ function deleteEntry(key: string): void {
 export async function cacheTexture(
   tileKey: string,
   blob: Blob,
+  roads: Blob,
   bounds: CachedTexture['bounds'],
   cacheNamespace: string
 ): Promise<void> {
@@ -210,6 +213,7 @@ export async function cacheTexture(
   const entry: CachedTexture = {
     key,
     blob,
+    roads,
     timestamp: Date.now(),
     bounds,
   };
@@ -372,7 +376,7 @@ export async function getCacheStats(): Promise<{
         const cursor = cursorRequest.result;
         if (cursor) {
           const entry = cursor.value as CachedTexture;
-          totalSize += entry.blob.size;
+          totalSize += entry.blob.size + (entry.roads?.size ?? 0);
           cursor.continue();
         }
       };
