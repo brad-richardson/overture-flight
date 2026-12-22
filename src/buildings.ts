@@ -13,7 +13,7 @@ import type { StoredFeature } from './feature-picker.js';
 import { getTileSemaphore, TilePriority } from './semaphore.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
 import { getBuildingGeometryWorkerPool } from './workers/index.js';
-import { showReloadNotice } from './ui.js';
+import { showNoBuildingsNotice } from './ui.js';
 import type {
   BuildingFeatureInput,
   BuildingGeometryBuffers,
@@ -168,6 +168,14 @@ export async function createBuildingsForTile(
   const loadOrigin = getSceneOriginForWorker();
   loadingBuildingTiles.set(tileKey, loadEpoch);
 
+  // Starting the workers can take long. Wait before taking a permit, because the ground needs those too.
+  if (WORKERS.BUILDING_GEOMETRY_ENABLED && !await getBuildingGeometryWorkerPool().isWorkerSupported()) {
+    // Also false after a teleport stopped the workers, but then this tile isn't wanted any more.
+    if (isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) showNoBuildingsNotice();
+    finishBuildingLoad(tileKey, loadEpoch);
+    return null;
+  }
+
   // Use semaphore to limit concurrent tile processing (maintains 60fps)
   // Buildings have lowest priority - ground tiles load first
   const semaphore = getTileSemaphore();
@@ -245,7 +253,6 @@ async function createBuildingsForTileInner(
     try {
       const workerPool = getBuildingGeometryWorkerPool();
       const isSupported = await workerPool.isWorkerSupported();
-      if (!isSupported) showReloadNotice('The buildings can\'t load.');
 
       if (isSupported && isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
         // Convert features to worker format

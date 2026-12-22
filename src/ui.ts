@@ -57,10 +57,22 @@ export function showCrashMessage(): void {
   }, 1500);
 }
 
-/** Say that something stopped for good, which only loading the page again can fix. */
-export function showReloadNotice(problem: string): void {
-  if (document.getElementById('reload-notice')) return;
+let hasMentionedBuildings = false;
 
+/** Said once, or it would come back with every new tile. */
+export function showNoBuildingsNotice(): void {
+  if (hasMentionedBuildings || document.getElementById('reload-notice')) return;
+  hasMentionedBuildings = true;
+  showReloadNotice('The buildings can\'t load.');
+}
+
+export function showGraphicsLostNotice(): void {
+  document.getElementById('reload-notice')?.remove();
+  showReloadNotice('The graphics stopped working.');
+}
+
+/** Say that something stopped for good, which only loading the page again can fix. */
+function showReloadNotice(problem: string): void {
   const notice = document.createElement('div');
   notice.id = 'reload-notice';
   notice.setAttribute('role', 'alert');
@@ -74,7 +86,7 @@ export function showReloadNotice(problem: string): void {
     notice.append(button);
   };
   addButton('Reload', () => location.reload());
-  addButton('Close', () => { notice.hidden = true; });
+  addButton('Close', () => notice.remove());
   document.body.append(notice);
 }
 
