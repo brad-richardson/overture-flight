@@ -7,7 +7,7 @@
  * to avoid sending large feature arrays over the message channel.
  */
 
-import { PMTiles } from 'pmtiles';
+import type { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import type {
@@ -26,8 +26,10 @@ import {
 } from './tree-hint-index.js';
 import { TreeBaseTileLoader, type TreeBaseFeatures } from './tree-base-tile.js';
 import { joinDownloadMeter } from '../download-meter.js';
+import { joinSharedDownloads, openTiles } from './shared-source.js';
 
 joinDownloadMeter(self);
+joinSharedDownloads(self);
 
 // ============================================================================
 // PMTILES INITIALIZATION
@@ -140,9 +142,9 @@ async function initializePMTiles(
       buildingsPMTilesUrl = buildingsUrl;
       transportationPMTilesUrl = transportUrl;
 
-      basePMTiles = new PMTiles(baseUrl);
-      buildingsPMTiles = new PMTiles(buildingsUrl);
-      transportationPMTiles = new PMTiles(transportUrl);
+      basePMTiles = openTiles(baseUrl);
+      buildingsPMTiles = openTiles(buildingsUrl, true); // The trees come after the buildings
+      transportationPMTiles = openTiles(transportUrl);
 
       // Verify headers are accessible (validates CORS)
       const [baseHeader, buildingsHeader, transportationHeader] = await Promise.all([

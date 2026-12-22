@@ -8,7 +8,7 @@
  * - PMTiles fetch happens in worker thread (no main thread blocking)
  */
 
-import { PMTiles } from 'pmtiles';
+import type { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import type { RenderedGround, SceneOrigin, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
@@ -29,8 +29,10 @@ import {
   type ParsedSourceKind,
 } from './parsed-source-tile.js';
 import { joinDownloadMeter } from '../download-meter.js';
+import { joinSharedDownloads, openTiles } from './shared-source.js';
 
 joinDownloadMeter(self);
+joinSharedDownloads(self);
 
 // `infrastructure` is decoded for pavement, piers and airports, but it also
 // carries high-volume features we never draw (power poles, fences, crossings,
@@ -152,8 +154,8 @@ async function initializePMTiles(baseUrl: string, transportUrl: string): Promise
       basePMTilesUrl = baseUrl;
       transportationPMTilesUrl = transportUrl;
 
-      basePMTiles = new PMTiles(baseUrl);
-      transportationPMTiles = new PMTiles(transportUrl);
+      basePMTiles = openTiles(baseUrl);
+      transportationPMTiles = openTiles(transportUrl);
 
       // Verify headers are accessible (validates CORS)
       const [baseHeader, transportationHeader] = await Promise.all([

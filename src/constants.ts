@@ -223,20 +223,6 @@ export const WORKERS: WorkersConfig = {
   TOTAL_BUDGET: Number.isFinite(workerBudgetOverride) ? Math.max(0, workerBudgetOverride) : 0,
 };
 
-// Loading gate settings for initial tile loading
-// Stalls plane movement until minimum tiles are rendered
-export interface LoadingGateConfig {
-  ENABLED: boolean;               // Enable/disable loading gate
-  MIN_TILES: number;              // Minimum tiles before starting
-  MAX_WAIT_MS: number;            // Maximum wait time (fallback timeout)
-}
-
-export const LOADING_GATE: LoadingGateConfig = {
-  ENABLED: true,
-  MIN_TILES: 1,                   // Wait for center tile only
-  MAX_WAIT_MS: 5000,              // 5 second timeout
-};
-
 // Tile loading concurrency settings
 // Limits parallel tile processing to maintain 60fps during loading
 // Override with VITE_TILE_CONCURRENCY env variable
