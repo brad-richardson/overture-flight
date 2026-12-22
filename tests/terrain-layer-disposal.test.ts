@@ -79,6 +79,7 @@ vi.mock('../src/ground-texture/terrain-quad.js', async () => {
 
 vi.mock('../src/workers/index.js', () => ({
   getFullPipelineWorkerPool: () => ({
+    isReady: true,
     renderTile: async () => ({ bitmap: { close: vi.fn() } }),
   }),
 }));

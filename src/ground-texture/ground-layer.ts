@@ -3,6 +3,7 @@ import type { GroundTileData } from './types.js';
 import { TileTextureCache } from './tile-texture-cache.js';
 import { TerrainQuad } from './terrain-quad.js';
 import { createGroundTexture } from './ground-tile-texture.js';
+import { createWithGroundWorkers, NEEDS_WORKERS } from './ground-workers.js';
 import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getScene } from '../scene.js';
@@ -11,7 +12,7 @@ import { GROUND_TEXTURE } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
+import { TilePriority } from '../semaphore.js';
 import * as profiler from '../profiling/tile-profiler.js';
 import {
   getCachedTexture,
@@ -82,16 +83,11 @@ export async function createGroundForTile(
 
   // Use semaphore to limit concurrent tile processing (maintains 60fps)
   // Z14 ground tiles have highest priority
-  const semaphore = getTileSemaphore();
   try {
-    if (semaphore) {
-      return await semaphore.run(() => createGroundForTileInner(tileX, tileY, tileZ, key), TilePriority.Z14_GROUND);
-    }
-    return await createGroundForTileInner(tileX, tileY, tileZ, key);
-  } catch (error) {
-    // Ensure cleanup on error to prevent permanently stuck entries
+    return await createWithGroundWorkers(
+      () => createGroundForTileInner(tileX, tileY, tileZ, key), TilePriority.Z14_GROUND);
+  } finally {
     loadingTiles.delete(key);
-    throw error;
   }
 }
 
@@ -103,16 +99,13 @@ async function createGroundForTileInner(
   tileY: number,
   tileZ: number,
   key: string
-): Promise<THREE.Group | null> {
+): Promise<THREE.Group | null | typeof NEEDS_WORKERS> {
   // Start profiling this tile
   profiler.startTile(key);
 
   try {
     const scene = getScene();
-    if (!scene) {
-      loadingTiles.delete(key);
-      return null;
-    }
+    if (!scene) return null;
 
   const bounds = tileToBounds(tileX, tileY, tileZ);
   const cache = getCache();
@@ -151,6 +144,9 @@ async function createGroundForTileInner(
     }
   }
 
+  const fullPipelinePool = getFullPipelineWorkerPool();
+  if (!texture && !fullPipelinePool.isReady) return NEEDS_WORKERS;
+
   // Track cache hit/miss for profiling
   if (texture) {
     profiler.recordCacheHit();
@@ -165,7 +161,6 @@ async function createGroundForTileInner(
   if (!texture) {
     // Full pipeline: fetches, parses, renders all in worker (avoids structured clone overhead)
     profiler.startPhase(key, 'fullPipeline');
-    const fullPipelinePool = getFullPipelineWorkerPool();
     const result = await fullPipelinePool.renderTile(
       tileX,
       tileY,
@@ -232,9 +227,6 @@ async function createGroundForTileInner(
     // Promote: remove any expanded tile at this position (expanded tiles are terrain-only)
     // Core tiles have full features (buildings, etc), so they take precedence
     promoteExpandedToCore(tileX, tileY, tileZ);
-
-    // Mark loading complete
-    loadingTiles.delete(key);
 
     return group;
   } finally {
