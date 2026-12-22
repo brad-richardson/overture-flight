@@ -200,9 +200,10 @@ describe('parsed source tile cache', () => {
       .mockResolvedValueOnce(new ArrayBuffer(1));
     const parse = vi.fn(() => parsed);
     const onError = vi.fn();
+    const onMissed = vi.fn();
 
-    const first = cache.load(identity, fetchData, parse, onError);
-    const second = cache.load(identity, fetchData, parse, onError);
+    const first = cache.load(identity, fetchData, parse, onError, onMissed);
+    const second = cache.load(identity, fetchData, parse, onError, onMissed);
     await Promise.resolve();
     expect(fetchData).toHaveBeenCalledOnce();
 
@@ -210,10 +211,13 @@ describe('parsed source tile cache', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
     expect(onError).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(failure);
+    // Every caller has to know that its tile is missing something.
+    expect(onMissed).toHaveBeenCalledTimes(2);
 
-    await expect(cache.load(identity, fetchData, parse, onError)).resolves.toBe(parsed);
+    await expect(cache.load(identity, fetchData, parse, onError, onMissed)).resolves.toBe(parsed);
     expect(fetchData).toHaveBeenCalledTimes(2);
     expect(parse).toHaveBeenCalledOnce();
+    expect(onMissed).toHaveBeenCalledTimes(2);
   });
 
   it('does not cache parser exceptions', async () => {

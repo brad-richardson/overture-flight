@@ -48,6 +48,7 @@ import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup }
 import { clearBuildingColliders, findBuildingInSight } from '../src/collision.js';
 import { clearFarBuildings, updateFarBuildings } from '../src/far-buildings.js';
 import { findFeaturesAtLocation, setFeaturePickerEnabled } from '../src/feature-picker.js';
+import { setRoadDetail } from '../src/road-detail.js';
 import { getScene } from '../src/scene.js';
 
 const HOUSE = [[0.01, 0.01], [0.02, 0.01], [0.02, 0.02], [0.01, 0.02], [0.01, 0.01]];
@@ -103,6 +104,14 @@ describe('loading the buildings of a tile', () => {
     removeBuildingsGroup(group!);
     expect(roofSeenFromAbove()).toBeNull();
     expect(idsAtClick()).toEqual([]);
+  });
+
+  it.each([true, false])('leaves bridge masonry to the 3D bridges, if there are any: %s', async raised => {
+    setRoadDetail(raised ? 'raised' : 'flat');
+    await createTile();
+    expect(mocks.createBuildingGeometry).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ omitBridgeMasonry: raised })
+    );
   });
 
   it('gives the mesh the size that the worker measured', async () => {

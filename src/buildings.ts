@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
 import { loadBuildingTileSource, tileToWorldBounds } from './tile-manager.js';
 import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
+import { has3dBridges } from './road-detail.js';
 import { getBuildingAtlas } from './building-atlas.js';
 import { registerBuildingColliders, unregisterBuildingColliders } from './collision.js';
 import { registerBuildingsForPicking, unregisterTileForLazyPicking } from './feature-picker.js';
@@ -231,6 +232,7 @@ async function createBuildingsForTileInner(
       if (isSupported && isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
         const result = await workerPool.createBuildingGeometry({
           source,
+          omitBridgeMasonry: has3dBridges(),
           origin: loadOrigin,
           tileX,
           tileY,

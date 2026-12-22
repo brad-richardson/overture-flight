@@ -7,7 +7,8 @@ import { TILE_CONCURRENCY, FETCH_CONCURRENCY } from './constants.js';
 export enum TilePriority {
   Z14_GROUND = 1,   // High-detail ground tiles (most important)
   BUILDINGS = 2,    // Buildings (can wait)
-  EXPANDED_TERRAIN = 3, // Expanded terrain (lowest priority, terrain-only outer ring)
+  BRIDGES = 3,      // 3D bridges, once the ground and buildings nearby stand
+  EXPANDED_TERRAIN = 4, // Expanded terrain (lowest priority, terrain-only outer ring)
 }
 
 interface WaitingItem {
@@ -92,6 +93,7 @@ export class PrioritySemaphore {
     const counts = {
       [TilePriority.Z14_GROUND]: 0,
       [TilePriority.BUILDINGS]: 0,
+      [TilePriority.BRIDGES]: 0,
       [TilePriority.EXPANDED_TERRAIN]: 0,
     };
     for (const item of this.waiting) {

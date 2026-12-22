@@ -47,13 +47,13 @@ describe('building worker', () => {
 
     const near = payload();
     await pool.createBuildingGeometry(near);
-    expect(mocks.readBuildingTile).toHaveBeenLastCalledWith(near.source, 1, 2, 14, false);
+    expect(mocks.readBuildingTile).toHaveBeenLastCalledWith(near.source, 1, 2, 14, false, undefined);
     expect(mocks.buildBuildingGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ features: ['a house'] }));
     expect(near.source.data.byteLength).toBe(8);
 
-    const far = payload({ skylineOnly: true, skipColliders: true });
+    const far = payload({ skylineOnly: true, skipColliders: true, omitBridgeMasonry: true });
     await pool.createBuildingGeometry(far);
-    expect(mocks.readBuildingTile).toHaveBeenLastCalledWith(far.source, 1, 2, 14, true);
+    expect(mocks.readBuildingTile).toHaveBeenLastCalledWith(far.source, 1, 2, 14, true, true);
     expect(mocks.buildBuildingGeometry).toHaveBeenLastCalledWith(expect.objectContaining({ skipColliders: true }));
     pool.terminate();
   });

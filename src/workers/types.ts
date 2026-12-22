@@ -2,6 +2,7 @@
  * Worker message protocol types for tile rendering
  */
 
+import type { RoadMeshData } from './road-mesh.js';
 import type { PackedColliders } from '../building-colliders.js';
 
 /**
@@ -276,6 +277,8 @@ export interface BuildBuildingTilePayload extends Omit<CreateBuildingGeometryPay
   source: BuildingTileSource;
   /** Keep only what is tall or large enough to see from a few kilometers away. */
   skylineOnly?: boolean;
+  /** The 3D bridges bring their own masonry. */
+  omitBridgeMasonry?: boolean;
 }
 
 export interface BuildingGeometryBuffers {
@@ -413,6 +416,7 @@ export type WorkerResponse =
       id: string;
       result: RenderedGround;
     }
+  | { type: 'BUILD_ROADS_RESULT'; id: string; result: RoadMeshData | null }
   | { type: 'CREATE_BASE_GEOMETRY_RESULT'; id: string; result: BaseGeometryResult }
   | { type: 'CREATE_BUILDING_GEOMETRY_RESULT'; id: string; result: CreateBuildingGeometryResult }
   | { type: 'PARSE_MVT_RESULT'; id: string; result: ParseMVTResult }

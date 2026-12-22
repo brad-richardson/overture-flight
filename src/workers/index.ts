@@ -24,6 +24,8 @@ import type {
   ElevationConfig,
 } from './types.js';
 import { getWorkerPoolSize } from './budget.js';
+import type { RoadMeshData } from './road-mesh.js';
+import type { TerrainGrid } from './terrain-surface.js';
 
 // Re-export types for convenience
 export type { TileBounds, ParsedFeature, SceneOrigin, BaseGeometryResult, GeometryBufferGroup, LineGeometryBufferGroup, ParseMVTResult, CompactFeature, BuildingFeatureInput, CreateBuildingGeometryResult, BuildingGeometryBuffers, BuildingColliderBounds, ProcessTreesResult, TreeData, LandcoverTreeConfig, ElevationConfig } from './types.js';
@@ -1714,6 +1716,8 @@ export class FullPipelineWorkerPool {
       task.resolve(typedResponse.result);
     } else if (typedResponse.type === 'CAPABILITY_CHECK_RESULT') {
       task.resolve(typedResponse.supported);
+    } else if (typedResponse.type === 'BUILD_ROADS_RESULT') {
+      task.resolve(typedResponse.result);
     }
   }
 
@@ -1853,7 +1857,8 @@ export class FullPipelineWorkerPool {
     includeNeighbors: boolean = true,
     includeTransportation: boolean = true,
     persistTexture: boolean = false,
-    roadFieldSize: number = 0
+    roadFieldSize: number = 0,
+    omitBridges: boolean = false
   ): Promise<FullPipelineResult> {
     await this.initialize();
 
@@ -1880,10 +1885,27 @@ export class FullPipelineWorkerPool {
         includeTransportation,
         persistTexture,
         roadFieldSize,
+        omitBridges,
       },
     };
 
     return this.sendRequest<FullPipelineResult>(request);
+  }
+
+  /** Build the raised roads and bridges of a tile. Resolves to null if it has none. */
+  async buildRoads(payload: {
+    tileX: number;
+    tileY: number;
+    tileZ: number;
+    basePMTilesUrl: string;
+    transportationPMTilesUrl: string;
+    origin: SceneOrigin;
+    grids: Array<{ dx: number; dy: number; grid: TerrainGrid }>;
+    raiseAll: boolean;
+  }): Promise<RoadMeshData | null> {
+    await this.initialize();
+    if (!this.isSupported) return null;
+    return this.sendRequest<RoadMeshData | null>({ type: 'BUILD_ROADS', id: crypto.randomUUID(), payload });
   }
 
   /**
