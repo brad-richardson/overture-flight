@@ -35,12 +35,18 @@ vi.mock('../src/workers/index.js', () => ({
   }),
 }));
 
+vi.mock('../src/constants.js', async (original) => {
+  const constants = await original<typeof import('../src/constants.js')>();
+  return { ...constants, FAR_BUILDINGS: { ...constants.FAR_BUILDINGS, TILE_RADIUS: 2 } };
+});
+
 // Painting the facades needs a canvas
 vi.mock('../src/building-atlas.js', () => ({ getBuildingAtlas: () => null }));
 
 import { packColliders } from '../src/building-colliders.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from '../src/buildings.js';
 import { clearBuildingColliders, findBuildingInSight } from '../src/collision.js';
+import { clearFarBuildings, updateFarBuildings } from '../src/far-buildings.js';
 import { findFeaturesAtLocation, setFeaturePickerEnabled } from '../src/feature-picker.js';
 import { getScene } from '../src/scene.js';
 
@@ -130,5 +136,35 @@ describe('loading the buildings of a tile', () => {
 
     expect(await tile).toBeNull();
     expect(mocks.createBuildingGeometry).not.toHaveBeenCalled();
+  });
+});
+
+describe('loading distant buildings', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    getScene()!.clear();
+    mocks.loadBuildingTileSource.mockImplementation(async () => ({ x: 8193, y: 8191, z: 14, data: new ArrayBuffer(8) }));
+  });
+
+  it('asks only for the skyline, without anything to hit', async () => {
+    mocks.createBuildingGeometry.mockImplementation(async () => builtTile());
+    updateFarBuildings(0, 0, 0, () => false);
+    await vi.waitFor(() => expect(getScene()!.children).toHaveLength(1));
+    expect(mocks.createBuildingGeometry).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ skylineOnly: true, skipColliders: true })
+    );
+    clearFarBuildings();
+    expect(getScene()!.children).toEqual([]);
+  });
+
+  it('leaves nothing behind after a teleport while the worker builds', async () => {
+    const work = later<ReturnType<typeof builtTile>>();
+    mocks.createBuildingGeometry.mockReturnValueOnce(work.promise);
+    updateFarBuildings(0, 0, 0, () => false);
+    await vi.waitFor(() => expect(mocks.createBuildingGeometry).toHaveBeenCalled());
+    clearFarBuildings();
+    work.resolve(builtTile());
+    await new Promise(resolve => setTimeout(resolve));
+    expect(getScene()!.children).toEqual([]);
   });
 });
