@@ -1,3 +1,5 @@
+import { paintPlane } from './plane-livery.js';
+import { createPlaneShadow, placePlaneShadow } from './plane-shadow.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
@@ -28,6 +30,7 @@ let renderer: THREE.WebGLRenderer | null = null;
 let rendererType: RendererType = 'webgl';
 let sunLight: THREE.DirectionalLight | null = null;
 let shadowFocus: ShadowFocus | null = null;
+let planeShadow: ReturnType<typeof createPlaneShadow> | null = null;
 let shadowsEnabled = true;
 let planeModel: THREE.Group | null = null;
 const planeMeshes = new Map<string, THREE.Object3D>(); // id -> mesh
@@ -240,6 +243,7 @@ async function loadPlaneModel(): Promise<THREE.Group> {
             mesh.receiveShadow = false;
           }
         });
+        paintPlane(planeModel);
         resolve(planeModel);
       },
       undefined,
@@ -500,6 +504,35 @@ export function setShadowsEnabled(enabled: boolean): void {
  */
 export function getRendererType(): RendererType {
   return rendererType;
+}
+
+/**
+ * Move the plane's soft shadow to where the sun puts it. `groundHeightAt` is
+ * asked at that spot, not under the plane.
+ */
+export function updatePlaneShadow(
+  planeState: Pick<PlaneState, 'lng' | 'lat' | 'altitude' | 'heading'>,
+  groundHeight: number,
+  groundHeightAt: (lng: number, lat: number) => number
+): void {
+  if (!scene) return;
+  if (!planeShadow) {
+    planeShadow = createPlaneShadow();
+    scene.add(planeShadow);
+  }
+  const spot = geoToWorld(planeState.lng, planeState.lat, 0);
+  const drop = (planeState.altitude - groundHeight) / SUN_OFFSET.y;
+  spot.x -= SUN_OFFSET.x * drop;
+  spot.z -= SUN_OFFSET.z * drop;
+  const { lng, lat } = worldToGeo(spot.x, 0, spot.z);
+  spot.y = groundHeightAt(lng, lat);
+  placePlaneShadow(
+    planeShadow,
+    spot,
+    THREE.MathUtils.degToRad(180 - planeState.heading),
+    planeState.altitude - spot.y,
+    isMobileDevice() ? PLANE_RENDER.MOBILE_SCALE : PLANE_RENDER.SCALE
+  );
 }
 
 /**
