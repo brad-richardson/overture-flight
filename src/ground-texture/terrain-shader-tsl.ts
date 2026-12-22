@@ -117,7 +117,7 @@ function perTile(node: any, read: (tile: TerrainTile) => unknown): any {
  * Color, gloss, ripples and sky reflection of the ground.
  * Keep in step with groundColorMain in terrain-shader.ts.
  */
-function createGroundNodes(
+export function createGroundNodes(
   TSL: TSLModule,
   { colorTexture, colorPixel, roads }: TerrainTile
 ): { color: any; roughness: any; ripple: any; emissive: any } {

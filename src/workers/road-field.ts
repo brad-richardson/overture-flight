@@ -30,13 +30,13 @@ export const ROAD_FIELD_OUTSIDE = 2.5;
 export const ROAD_FIELD_SPAN = 8;
 
 /** Narrower lines would break up into dashes between texture pixels. */
-const MIN_HALF_WIDTH = 0.6;
+export const MIN_HALF_WIDTH = 0.6;
 
 /**
  * The middle of a line is a sharp ridge that falls between texture pixels, so the
  * edges of a narrow line look wavy. Rounded off this much, in pixels, they don't.
  */
-const getRounding = (halfWidth: number): number => Math.max(0, 1 - halfWidth / 2);
+export const getRounding = (halfWidth: number): number => Math.max(0, 1 - halfWidth / 2);
 
 export const EDGE_BYTE = (ROAD_FIELD_OUTSIDE / ROAD_FIELD_SPAN) * 255;
 

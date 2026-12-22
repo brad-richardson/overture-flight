@@ -14,6 +14,7 @@ describe('ground texture', () => {
     const texture = createGroundTexture({ bitmap, roads: new Uint8Array(8 * 8 * ROAD_FIELD_CHANNELS) }, bounds);
     const roads = getRoadField(texture)!;
     expect(roads.texture.image.width).toBe(8);
+    expect(roads.texture.format).toBe(THREE.RGBAFormat);
     expect(roads.metersPerPixel).toBeCloseTo((0.02 * 111320 * Math.cos(43.77 * Math.PI / 180)) / 8, 3);
     const dispose = vi.spyOn(roads.texture, 'dispose');
     texture.dispose();

@@ -91,6 +91,100 @@ describe('shore field', () => {
     expect(build([wide], 13)(30, 32)).toBeCloseTo(-ROAD_FIELD_OUTSIDE, 1);
   });
 
+  it('leaves out streams in pipes', () => {
+    const pipe = {
+      layer: 'water', type: 'LineString', properties: { class: 'river', level: -1 },
+      coordinates: [[-5, 32], [70, 32]].map(toLngLat),
+    } as unknown as ParsedFeature;
+    expect(build([pipe])(30, 32)).toBeCloseTo(-ROAD_FIELD_OUTSIDE, 1);
+  });
+
+  it('finds the part of a long edge that is a shore', () => {
+    // The basin takes up only the first part of the river's bank.
+    const at = build([river(box(-20, 30, 90, 90)), river(box(-20, -20, 30, 30))]);
+    expect(at(15, 30)).toBeCloseTo(DEEP, 1);
+    expect(at(45, 32)).toBeCloseTo(2, 1);
+    expect(at(45, 28)).toBeCloseTo(-2, 1);
+  });
+
+  // Somewhere along a slanted line, every way that it can fall between the pixels comes up.
+  const strip = (width: number, slope: number, from = -10, to = 74): number[][] =>
+    [[from, 0], [to, 0], [to, width], [from, width], [from, 0]]
+      .map(([x, y]) => toLngLat([x, y - width / 2 + 25.3 + slope * (x - 20)]));
+  /** Lowest and highest value between pixels along the middle of a strip */
+  const along = (at: (x: number, y: number) => number, slope: number): [number, number] => {
+    const values: number[] = [];
+    for (let x = 6; x < 58; x += 0.25) {
+      const y = 25.3 + slope * (x - 20);
+      const [i, j] = [Math.floor(x), Math.floor(y)];
+      const [a, b] = [x - i, y - j];
+      values.push((at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b);
+    }
+    return [Math.min(...values), Math.max(...values)];
+  };
+
+  it('draws narrow ditches without gaps, and not much wider than they need to be', () => {
+    for (const width of [0.02, 0.2, 0.5, 0.9, 1.3]) {
+      for (const slope of [0, 0.13, 0.5, -0.31]) {
+        const at = build([river(strip(width, slope))]);
+        const [low, high] = along(at, slope);
+        expect(low).toBeGreaterThan(0);
+        expect(high).toBeLessThan(1);
+        for (let x = 6; x < 58; x++) {
+          const y = 25.3 + slope * (x - 20);
+          expect(at(x, Math.ceil(y + 1.5))).toBeLessThan(0);
+          expect(at(x, Math.floor(y - 1.5))).toBeLessThan(0);
+        }
+      }
+    }
+  });
+
+  it('draws narrow piers and breakwaters without gaps', () => {
+    const sea = river(box(-20, -20, 90, 90));
+    for (const width of [0.2, 0.5, 0.9, 1.3]) {
+      for (const slope of [0, 0.13, 0.5, -0.31]) {
+        const at = build([sea, area('infrastructure', 'breakwater', strip(width, slope))]);
+        expect(along(at, slope)[1]).toBeLessThan(0);
+        for (let x = 6; x < 58; x++) expect(at(x, Math.ceil(25.3 + slope * (x - 20) + 1.5))).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('closes a gap between two pieces of water, and one between a pier and the bank', () => {
+    const gap = (slope: number, half: number): ParsedFeature[] => [
+      river([[-20, -40], [90, -40], [90, 25.3 - half + slope * 70], [-20, 25.3 - half - slope * 40]].map(toLngLat)),
+      river([[-20, 100], [90, 100], [90, 25.3 + half + slope * 70], [-20, 25.3 + half - slope * 40]].map(toLngLat)),
+    ];
+    for (const slope of [0, 0.13, 0.5]) {
+      const at = build(gap(slope, 0.15));
+      for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) expect(at(x, y)).toBeCloseTo(DEEP, 1);
+      expect(along(build(gap(slope, 0.3)), slope)[1]).toBeLessThan(0);
+    }
+    const beside = build([river(box(-20, 20, 90, 90)), area('infrastructure', 'pier', box(-20, 20.3, 90, 26))]);
+    for (let x = 0; x < SIZE; x++) expect(beside(x, 20)).toBeLessThan(0);
+  });
+
+  it('gives a narrow lake the color of a lake all along', () => {
+    const field = buildRoadField([], BOUNDS, SIZE);
+    addShores(field, [area('water', 'pond', strip(0.3, 0.13))], BOUNDS, SIZE, 0);
+    for (let i = 0; i < field.length; i += ROAD_FIELD_CHANNELS) {
+      if (field[i + SHORE_CHANNEL] >= (ROAD_FIELD_OUTSIDE / ROAD_FIELD_SPAN) * 255) expect(field[i + 1] / 255).toBeCloseTo(LAKE_TONE, 1);
+    }
+  });
+
+  it('does not take seconds for an outline with very many points', () => {
+    const count = 30_000;
+    const ring = Array.from({ length: count + 1 }, (_, i) => {
+      const angle = ((i % count) / count) * 2 * Math.PI;
+      const radius = 20 + 8 * Math.sin((angle * count) / 6);
+      return toLngLat([32 + radius * Math.cos(angle), 32 + radius * Math.sin(angle)]);
+    });
+    const start = performance.now();
+    const at = build([river(ring)]);
+    expect(performance.now() - start).toBeLessThan(2000);
+    expect(at(32, 32)).toBeCloseTo(DEEP, 1);
+  });
+
   it('stops a river line at a pier', () => {
     const line = {
       layer: 'water', type: 'LineString', properties: { class: 'river' }, coordinates: [[-5, 32], [70, 32]].map(toLngLat),

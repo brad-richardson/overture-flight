@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildRoadField,
   getMetersPerPixel,
@@ -48,6 +48,21 @@ describe('road field', () => {
     expect(distanceAt(field, 30, 30)).toBeCloseTo(0, 1);
     expect(distanceAt(field, 30, 36)).toBeCloseTo(-2, 1);
     expect(field[(50 * SIZE + 30) * ROAD_FIELD_CHANNELS]).toBe(0);
+  });
+
+  it('does not depend on the tiles before it', async () => {
+    const paths = (gap: number): RoadLine[] =>
+      [40, 40 + gap].map(y => road([[3, y], [60, y + 9]], 1, { tone: 0.9 }));
+    const across = [10, 12].map(x => road([[x, 0], [x, 63]], 1, { tone: 0.9 }));
+    vi.resetModules();
+    const fresh = await import('../src/workers/road-field.js');
+    const expected = fresh.buildRoadField(paths(2.2), BOUNDS, SIZE);
+    expect(expected).not.toEqual(fresh.buildRoadField([paths(2.2)[0]], BOUNDS, SIZE));
+
+    for (const [lines, size] of [[paths(3), SIZE / 2], [across, SIZE], [paths(3), SIZE], [paths(3), SIZE * 2]] as const) {
+      buildRoadField(lines, BOUNDS, size);
+      expect(buildRoadField(paths(2.2), BOUNDS, SIZE)).toEqual(expected);
+    }
   });
 
   it('measures diagonal roads square to the road', () => {
