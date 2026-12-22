@@ -24,6 +24,7 @@ import {
   TreeHintIndexLoader,
   type TileHint,
 } from './tree-hint-index.js';
+import { TreeBaseTileLoader, type TreeBaseFeatures } from './tree-base-tile.js';
 
 // ============================================================================
 // PMTILES INITIALIZATION
@@ -49,6 +50,7 @@ let transportationPMTilesUrl: string | null = null;
 // ============================================================================
 
 const treeHints = new TreeHintIndexLoader();
+const baseTiles = new TreeBaseTileLoader();
 
 /**
  * Load and parse tree-tiles.bin (runs entirely in worker)
@@ -227,13 +229,12 @@ function parseMVT(
   tileX: number,
   tileY: number,
   zoom: number,
-  layerName: string | null = null
+  requestedLayers: readonly string[] | null = null
 ): ParsedFeature[] {
   const tile = new VectorTile(new PbfReader(data));
   const features: ParsedFeature[] = [];
 
-  const allLayerNames = Object.keys(tile.layers);
-  const layerNames = layerName && tile.layers[layerName] ? [layerName] : allLayerNames;
+  const layerNames = requestedLayers ?? Object.keys(tile.layers);
 
   for (const name of layerNames) {
     const layer = tile.layers[name];
@@ -476,60 +477,19 @@ async function computeTerrainHeightsForTrees(
   }
 }
 
-// Lower zoom levels to check for water polygons
-const WATER_ZOOM_LEVELS = [12, 11, 10, 9, 8];
-
 /**
- * Load base tile features
+ * Load the land cover and water around a tile
  */
-async function loadBaseTile(x: number, y: number, zoom: number): Promise<ParsedFeature[]> {
-  if (!basePMTiles || baseMaxZoom === null) return [];
+async function loadBaseTile(x: number, y: number, zoom: number): Promise<TreeBaseFeatures> {
+  const source = basePMTiles;
+  if (!source || baseMaxZoom === null || !basePMTilesUrl) return { landCover: [], water: [] };
 
-  const sourceTile = mapTileToSourceZoom(x, y, zoom, baseMaxZoom);
-
-  const data = await fetchTileData(basePMTiles, sourceTile.z, sourceTile.x, sourceTile.y);
-  if (data) {
-    return parseMVT(data, sourceTile.x, sourceTile.y, sourceTile.z);
-  }
-  return [];
-}
-
-/**
- * Load water polygons from lower zoom levels for better coverage
- */
-async function loadWaterPolygons(x: number, y: number, zoom: number): Promise<ParsedFeature[]> {
-  if (!basePMTiles || baseMaxZoom === null) return [];
-
-  const features: ParsedFeature[] = [];
-  const seenPolygons = new Set<string>();
-  const sourceZoomLevels = [...new Set(
-    WATER_ZOOM_LEVELS.map(fallbackZoom => Math.min(fallbackZoom, baseMaxZoom!))
-  )];
-
-  for (const fallbackZoom of sourceZoomLevels) {
-    if (fallbackZoom > zoom) continue;
-
-    const scale = Math.pow(2, zoom - fallbackZoom);
-    const fallbackX = Math.floor(x / scale);
-    const fallbackY = Math.floor(y / scale);
-
-    const data = await fetchTileData(basePMTiles, fallbackZoom, fallbackX, fallbackY);
-    if (data) {
-      const allFeatures = parseMVT(data, fallbackX, fallbackY, fallbackZoom, 'water');
-      for (const feature of allFeatures) {
-        if (feature.type === 'Polygon' || feature.type === 'MultiPolygon') {
-          // Deduplicate by coordinates hash
-          const coordHash = JSON.stringify(feature.coordinates).slice(0, 100);
-          if (!seenPolygons.has(coordHash)) {
-            seenPolygons.add(coordHash);
-            features.push(feature);
-          }
-        }
-      }
-    }
-  }
-
-  return features;
+  const tile = mapTileToSourceZoom(x, y, zoom, baseMaxZoom);
+  return baseTiles.load(
+    { sourceIdentity: basePMTilesUrl, ...tile },
+    async () => (await source.getZxy(tile.z, tile.x, tile.y))?.data ?? null,
+    (data, layers) => parseMVT(data, tile.x, tile.y, tile.z, layers)
+  );
 }
 
 /**
@@ -1065,9 +1025,8 @@ async function processTrees(payload: ProcessTreesPayloadInternal): Promise<Proce
   const bounds = tileToBounds(tileX, tileY, tileZ);
 
   // Fetch all required features in parallel
-  const [baseFeatures, waterFeatures, buildingFeatures, roadFeatures] = await Promise.all([
+  const [base, buildingFeatures, roadFeatures] = await Promise.all([
     loadBaseTile(tileX, tileY, tileZ),
-    loadWaterPolygons(tileX, tileY, tileZ),
     loadBuildingTile(tileX, tileY, tileZ),
     loadTransportationTile(tileX, tileY, tileZ),
   ]);
@@ -1081,7 +1040,7 @@ async function processTrees(payload: ProcessTreesPayloadInternal): Promise<Proce
   );
 
   const proceduralTrees = generateProceduralTrees(
-    baseFeatures,
+    base.landCover,
     tileX, tileY, tileZ,
     landcoverConfig,
     maxProceduralTrees
@@ -1094,7 +1053,7 @@ async function processTrees(payload: ProcessTreesPayloadInternal): Promise<Proce
   const totalBefore = allTrees.length;
 
   // Preprocess polygons and roads for fast filtering
-  const processedWater = preprocessPolygons(waterFeatures);
+  const processedWater = preprocessPolygons(base.water);
   const processedBuildings = preprocessPolygons(buildingFeatures);
   const processedRoads = preprocessRoads(roadFeatures);
 
