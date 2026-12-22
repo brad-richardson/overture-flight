@@ -50,6 +50,7 @@ import { initMobileControls, getJoystickState, getThrottleState } from './mobile
 import { GRAPHICS_PRESETS, loadSettings, wantsAntialias, type Settings } from './settings.js';
 import { FrameStats } from './frame-stats.js';
 import { initSettingsPanel } from './settings-panel.js';
+import { ResolutionScaler } from './resolution-scaler.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
 import * as THREE from 'three';
@@ -182,9 +183,8 @@ let currentFps = 60; // Start optimistic, will converge quickly
 const EXPANDED_TERRAIN_MIN_FPS = 30;  // Don't load expanded terrain below this
 const CRITICAL_FPS_THRESHOLD = 15;    // Throttle core tile loading below this
 
-// Dynamic resolution scaling thresholds
-const RESOLUTION_REDUCE_FPS = 25;     // Reduce pixel ratio below this FPS
-const RESOLUTION_RESTORE_FPS = 40;    // Restore pixel ratio above this FPS
+// Dynamic resolution scaling
+const resolutionScaler = new ResolutionScaler();
 const REDUCED_PIXEL_RATIO = 1.0;      // Target when reducing (1.0 = native resolution)
 let settings = loadSettings();
 // Fixed when the renderer is created, so a later quality change needs a reload.
@@ -262,6 +262,8 @@ function showFrameStats(): void {
 
 function updateFpsTracking(time: number): void {
   if (fpsElement) frameStats.add(time);
+  if (resolutionScaler.frame(time)) updateDynamicResolution();
+
   // Initialize on first call to avoid incorrect FPS calculation
   // Without this, elapsed would be huge (time since page load) causing very low FPS
   if (fpsLastTime === 0) {
@@ -277,34 +279,16 @@ function updateFpsTracking(time: number): void {
     showFrameStats();
     frameCount = 0;
     fpsLastTime = time;
-
-    // Update dynamic resolution scaling
-    updateDynamicResolution();
   }
 }
 
-/**
- * Adjust pixel ratio based on FPS to maintain smooth frame rate
- */
+/** Draw at the resolution the scaler asked for. */
 function updateDynamicResolution(): void {
+  resolutionScalingActive = resolutionScaler.reduced;
+  currentPixelRatio = resolutionScalingActive ? REDUCED_PIXEL_RATIO : basePixelRatio;
   const renderer = getRenderer();
-  if (!renderer) return;
-
-  // Only reduce if FPS is valid (> 0 prevents reducing before first FPS calculation)
-  const shouldReduce = currentFps < RESOLUTION_REDUCE_FPS && currentFps > 0;
-  // Restore whenever FPS is high enough (no > 0 check needed since high FPS implies valid measurement)
-  const shouldRestore = currentFps >= RESOLUTION_RESTORE_FPS;
-
-  if (shouldReduce && !resolutionScalingActive) {
-    // Reduce resolution to help GPU
-    currentPixelRatio = REDUCED_PIXEL_RATIO;
+  if (renderer && renderer.getPixelRatio() !== currentPixelRatio) {
     renderer.setPixelRatio(currentPixelRatio);
-    resolutionScalingActive = true;
-  } else if (shouldRestore && resolutionScalingActive) {
-    // Restore resolution when FPS is healthy
-    currentPixelRatio = basePixelRatio;
-    renderer.setPixelRatio(currentPixelRatio);
-    resolutionScalingActive = false;
   }
 }
 
