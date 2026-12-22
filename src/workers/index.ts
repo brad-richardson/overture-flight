@@ -1448,7 +1448,8 @@ export class BuildingGeometryWorkerPool {
     lodLevel: number,
     defaultHeight: number,
     elevationConfig: ElevationConfig | undefined,
-    verticalExaggeration: number
+    verticalExaggeration: number,
+    fullDetail: boolean = false
   ): Promise<CreateBuildingGeometryResult> {
     await this.initialize();
 
@@ -1466,6 +1467,7 @@ export class BuildingGeometryWorkerPool {
       defaultHeight,
       elevationConfig,
       verticalExaggeration,
+      fullDetail,
     };
 
     const request: WorkerRequest = {

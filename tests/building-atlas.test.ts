@@ -19,4 +19,12 @@ describe('createAtlasTexture', () => {
     expect(texture.generateMipmaps).toBe(true);
     expect(texture.version).toBeGreaterThan(0);
   });
+
+  it('handles textures that are not square', () => {
+    const texture = createAtlasTexture([...top, ...bottom, ...top], 2, 3);
+    expect(texture.image).toMatchObject({ width: 2, height: 3 });
+    expect(Array.from(texture.image.data as Uint8Array)).toEqual([...top, ...bottom, ...top]);
+    const tall = createAtlasTexture([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3], 1, 3);
+    expect(Array.from(tall.image.data as Uint8Array)).toEqual([3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1]);
+  });
 });

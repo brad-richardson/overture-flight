@@ -1,4 +1,3 @@
-import earcut from 'earcut';
 import type {
   SceneOrigin,
   BuildingFeatureInput,
@@ -8,12 +7,10 @@ import type {
   BuildingColliderBounds,
   ElevationConfig,
 } from './types.js';
-import {
-  generateSeed,
-  getBuildingCategory,
-  getBuildingColor as getColor,
-} from '../building-colors.js';
-import { getBuildingAtlasUVs } from '../building-atlas-layout.js';
+import { generateSeed, getBuildingCategory, seededRandom } from '../building-colors.js';
+import { estimateHeight, getBuildingStyle, regionAt, type BuildingStyle } from '../building-style.js';
+import { createBuildingGeometryWriter, type BuildingExtrusion } from './building-extruder.js';
+import { fitFootprintBox, signedArea, type Point } from '../roof-shapes.js';
 import {
   clampMercatorLatitude,
   normalizeLongitude,
@@ -151,8 +148,6 @@ function computeTerrainHeights(coordinates: number[][][] | number[][][][], type:
   return [minHeight, maxHeight];
 }
 
-const LOD_HIGH = 0;
-const LOD_MEDIUM = 1;
 const LOD_LOW = 2;
 const BUILDING_TERRAIN_OFFSET = 0.5;
 const SLOPE_COMPENSATION_FACTOR = 0.3;
@@ -164,19 +159,6 @@ function geoToWorld(lng: number, lat: number, altitude: number, origin: SceneOri
   const y = altitude;
   return { x, y, z };
 }
-function calculatePolygonArea(points: { x: number; z: number }[]): number {
-  let area = 0;
-  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
-    area += (points[j].x + points[i].x) * (points[j].z - points[i].z);
-  }
-  return area / 2;
-}
-function getBuildingHeight(props: BuildingFeatureInput['properties'], defaultHeight: number) {
-  if (typeof props.height === 'number' && props.height > 0) return props.height;
-  if (typeof props.num_floors === 'number' && props.num_floors > 0) return props.num_floors * 3;
-  return defaultHeight;
-}
-
 // A building_part whose base sits at or below this height (meters) is treated as
 // reaching the ground, so its parent `building` outline can stay skipped.
 const GROUND_EPS = 0.5;
@@ -263,271 +245,123 @@ function computeUnsupportedShaftTop(
   }
   return Number.isFinite(lowestFloatingBase) ? lowestFloatingBase : null;
 }
-function getBuildingColor(feature: BuildingFeatureInput): number {
-  return getColor({
-    type: feature.type,
-    coordinates: feature.coordinates,
-    properties: feature.properties,
-  });
-}
 
-function generateBuildingGeometry(
-  coordinates: number[][][],
-  height: number,
-  minHeight: number,
-  color: number,
-  lodLevel: number,
-  terrainHeight: number,
-  terrainSlope: number,
-  verticalExaggeration: number,
-  origin: SceneOrigin,
-  category: string = 'default',
-  variant: number = 0,
-  numFloors: number = 3
-): {
-  positions: number[];
-  normals: number[];
-  colors: number[];
-  indices: number[];
-  uvs: number[];
-  collider: BuildingColliderBounds;
-} | null {
-  if (!coordinates || coordinates.length === 0) return null;
-  const outerRing = coordinates[0];
-  if (!outerRing || outerRing.length < 3) return null;
-  let points: { x: number; z: number }[] = [];
-  for (const coord of outerRing) {
-    const world = geoToWorld(coord[0], coord[1], 0, origin);
-    points.push({ x: world.x, z: world.z });
-  }
-  if (points.length > 1) {
-    const first = points[0];
+/** How far walls reach below the lowest terrain sample, so slopes never show a gap. */
+const FOUNDATION_DEPTH = 1;
+/** Meters a corner may sit off a straight wall and still be dropped. */
+const MAX_STRAIGHT_OFFSET = 0.2;
+
+/** Project a ring to scene meters, without the repeated last point. */
+function projectRing(ring: number[][] | undefined, origin: SceneOrigin): Point[] {
+  const points: Point[] = [];
+  if (!ring) return points;
+  for (const coord of ring) {
+    const { x, z } = geoToWorld(coord[0], coord[1], 0, origin);
     const last = points[points.length - 1];
-    if (Math.abs(first.x - last.x) < 0.01 && Math.abs(first.z - last.z) < 0.01) points.pop();
+    if (last && Math.abs(last.x - x) < 0.01 && Math.abs(last.z - z) < 0.01) continue;
+    points.push({ x, z });
   }
-  if (points.length < 3) return null;
-  const area = calculatePolygonArea(points);
-  if (Math.abs(area) < 1) return null;
-  if (lodLevel === LOD_LOW && Math.abs(area) < MIN_BUILDING_AREA_FAR) return null;
-  if (points.length < 3) return null;
-  const finalArea = calculatePolygonArea(points);
-  if (Math.abs(finalArea) < 1) return null;
-  if (finalArea > 0) points.reverse();
-
-  const baseY = terrainHeight * verticalExaggeration + BUILDING_TERRAIN_OFFSET + terrainSlope * SLOPE_COMPENSATION_FACTOR;
-  const topY = baseY + height;
-  const bottomY = baseY + minHeight;
-
-  const flatCoords: number[] = [];
-  for (const p of points) flatCoords.push(p.x, p.z);
-
-  const holes: number[] = [];
-  const holeVertexCounts: number[] = [];
-  const colliderHoles: number[][] = [];
-  if (lodLevel !== LOD_LOW && coordinates.length > 1) {
-    for (let i = 1; i < coordinates.length; i++) {
-      const holeRing = coordinates[i];
-      if (!holeRing || holeRing.length < 3) continue;
-      holes.push(flatCoords.length / 2);
-      let holePoints: { x: number; z: number }[] = [];
-      for (const coord of holeRing) {
-        const world = geoToWorld(coord[0], coord[1], 0, origin);
-        holePoints.push({ x: world.x, z: world.z });
-      }
-      if (holePoints.length > 1) {
-        const first = holePoints[0];
-        const last = holePoints[holePoints.length - 1];
-        if (Math.abs(first.x - last.x) < 0.01 && Math.abs(first.z - last.z) < 0.01) holePoints.pop();
-      }
-      const holeArea = calculatePolygonArea(holePoints);
-      if (holeArea < 0) holePoints.reverse();
-      holeVertexCounts.push(holePoints.length);
-      if (holePoints.length >= 3) colliderHoles.push(holePoints.flatMap(p => [p.x, p.z]));
-      for (const p of holePoints) flatCoords.push(p.x, p.z);
-    }
-  }
-
-  const roofIndices = earcut(flatCoords, holes, 2);
-  if (roofIndices.length === 0) return null;
-
-  const vertexCount = flatCoords.length / 2;
-  const roofVertices: { x: number; z: number }[] = [];
-  for (let i = 0; i < vertexCount; i++) {
-    roofVertices.push({ x: flatCoords[i * 2], z: flatCoords[i * 2 + 1] });
-  }
-
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  const uvs: number[] = [];
-
-  const r = ((color >> 16) & 0xff) / 255;
-  const g = ((color >> 8) & 0xff) / 255;
-  const b = (color & 0xff) / 255;
-
-  const atlasUVs = getBuildingAtlasUVs(category, variant);
-  const roofU = atlasUVs.u0;
-  const roofV = atlasUVs.v0;
-
-  const roofStartIndex = positions.length / 3;
-  for (const v of roofVertices) {
-    positions.push(v.x, topY, v.z);
-    normals.push(0, 1, 0);
-    colors.push(r, g, b);
-    uvs.push(roofU, roofV);
-  }
-  for (let i = 0; i < roofIndices.length; i += 3) {
-    indices.push(roofStartIndex + roofIndices[i]);
-    indices.push(roofStartIndex + roofIndices[i + 2]);
-    indices.push(roofStartIndex + roofIndices[i + 1]);
-  }
-
-  if (minHeight > 0) {
-    const bottomStartIndex = positions.length / 3;
-    for (const v of roofVertices) {
-      positions.push(v.x, bottomY, v.z);
-      normals.push(0, -1, 0);
-      colors.push(r * 0.7, g * 0.7, b * 0.7);
-      uvs.push(roofU, roofV);
-    }
-    for (let i = roofIndices.length - 1; i >= 0; i--) {
-      indices.push(bottomStartIndex + roofIndices[i]);
-    }
-  }
-
-  const outerPointCount = points.length;
-  const wallDarkening = 0.85;
-  const floorsPerTile = 3;
-  const desiredSegments = Math.max(1, Math.ceil(numFloors / floorsPerTile));
-  const maxSegments = lodLevel === LOD_HIGH ? 3 : lodLevel === LOD_MEDIUM ? 2 : 1;
-  const verticalSegments = Math.min(desiredSegments, maxSegments);
-  const segmentHeight = (topY - (minHeight > 0 ? bottomY : baseY)) / verticalSegments;
-
-  for (let i = 0; i < outerPointCount; i++) {
-    const p0 = points[i];
-    const p1 = points[(i + 1) % outerPointCount];
-    const dx = p1.x - p0.x;
-    const dz = p1.z - p0.z;
-    const len = Math.sqrt(dx * dx + dz * dz);
-    if (len < 0.01) continue;
-    const nx = dz / len;
-    const nz = -dx / len;
-
-    for (let seg = 0; seg < verticalSegments; seg++) {
-      const segBaseY = (minHeight > 0 ? bottomY : baseY) + seg * segmentHeight;
-      const segTopY = segBaseY + segmentHeight;
-      const wallStartIndex = positions.length / 3;
-
-      positions.push(p0.x, segBaseY, p0.z);
-      positions.push(p1.x, segBaseY, p1.z);
-      positions.push(p1.x, segTopY, p1.z);
-      positions.push(p0.x, segTopY, p0.z);
-
-      for (let j = 0; j < 4; j++) {
-        normals.push(nx, 0, nz);
-        colors.push(r * wallDarkening, g * wallDarkening, b * wallDarkening);
-      }
-
-      uvs.push(atlasUVs.u0, atlasUVs.v0);
-      uvs.push(atlasUVs.u1, atlasUVs.v0);
-      uvs.push(atlasUVs.u1, atlasUVs.v1);
-      uvs.push(atlasUVs.u0, atlasUVs.v1);
-
-      indices.push(wallStartIndex + 0, wallStartIndex + 3, wallStartIndex + 2);
-      indices.push(wallStartIndex + 0, wallStartIndex + 2, wallStartIndex + 1);
-    }
-  }
-
-  if (lodLevel !== LOD_LOW && holeVertexCounts.length > 0) {
-    let holeStartIdx = outerPointCount;
-    for (let h = 0; h < holeVertexCounts.length; h++) {
-      const holeVertexCount = holeVertexCounts[h];
-      for (let i = 0; i < holeVertexCount; i++) {
-        const idx0 = holeStartIdx + i;
-        const idx1 = holeStartIdx + ((i + 1) % holeVertexCount);
-        if (idx0 >= roofVertices.length || idx1 >= roofVertices.length) break;
-        const p0 = roofVertices[idx0];
-        const p1 = roofVertices[idx1];
-        const dx = p1.x - p0.x;
-        const dz = p1.z - p0.z;
-        const len = Math.sqrt(dx * dx + dz * dz);
-        if (len < 0.01) continue;
-        const nx = -dz / len;
-        const nz = dx / len;
-        for (let seg = 0; seg < verticalSegments; seg++) {
-          const segBaseY = (minHeight > 0 ? bottomY : baseY) + seg * segmentHeight;
-          const segTopY = segBaseY + segmentHeight;
-          const wallStartIndex = positions.length / 3;
-          positions.push(p0.x, segBaseY, p0.z);
-          positions.push(p1.x, segBaseY, p1.z);
-          positions.push(p1.x, segTopY, p1.z);
-          positions.push(p0.x, segTopY, p0.z);
-          for (let j = 0; j < 4; j++) {
-            normals.push(nx, 0, nz);
-            colors.push(r * wallDarkening, g * wallDarkening, b * wallDarkening);
-          }
-          uvs.push(atlasUVs.u0, atlasUVs.v0);
-          uvs.push(atlasUVs.u1, atlasUVs.v0);
-          uvs.push(atlasUVs.u1, atlasUVs.v1);
-          uvs.push(atlasUVs.u0, atlasUVs.v1);
-          indices.push(wallStartIndex + 0, wallStartIndex + 3, wallStartIndex + 2);
-          indices.push(wallStartIndex + 0, wallStartIndex + 2, wallStartIndex + 1);
-        }
-      }
-      holeStartIdx += holeVertexCount;
-    }
-  }
-
-  const bounds = getGeometryBounds(positions);
-  if (!bounds) return null;
-
-  return {
-    positions,
-    normals,
-    colors,
-    indices,
-    uvs,
-    collider: {
-      ...bounds,
-      outerRing: points.flatMap(p => [p.x, p.z]),
-      holes: colliderHoles,
-    },
-  };
+  const first = points[0];
+  const last = points[points.length - 1];
+  if (points.length > 1 && Math.abs(first.x - last.x) < 0.01 && Math.abs(first.z - last.z) < 0.01) points.pop();
+  return dropStraightPoints(points);
 }
 
-type BuildingBounds = Omit<BuildingColliderBounds, 'outerRing' | 'holes'>;
-function getGeometryBounds(positions: number[]): BuildingBounds | null {
-  if (positions.length < 3) return null;
-  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let i = 0; i < positions.length; i += 3) {
-    const x = positions[i], y = positions[i + 1], z = positions[i + 2];
-    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+/** Remove corners that bend a wall by less than anyone could see from the air. */
+function dropStraightPoints(points: Point[]): Point[] {
+  const kept: Point[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const from = kept[kept.length - 1] ?? points[points.length - 1];
+    const p = points[i];
+    const to = points[(i + 1) % points.length];
+    const dx = to.x - from.x;
+    const dz = to.z - from.z;
+    const length = Math.hypot(dx, dz);
+    const offset = Math.abs((p.x - from.x) * dz - (p.z - from.z) * dx) / length;
+    if (length > 0.01 && offset < MAX_STRAIGHT_OFFSET && points.length - i + kept.length > 3) continue;
+    kept.push(p);
   }
-  return { minX, minY, minZ, maxX, maxY, maxZ };
+  return kept;
+}
+
+/** Buildings that have parts, by id. */
+function collectParents(features: BuildingFeatureInput[]): Map<string, BuildingFeatureInput> {
+  const parents = new Map<string, BuildingFeatureInput>();
+  for (const feature of features) {
+    const { id, has_parts: hasParts } = feature.properties;
+    if (hasParts === true && id !== undefined) parents.set(String(id), feature);
+  }
+  return parents;
+}
+
+/** Parts rarely say what they are; take the use and materials of their building. */
+function inheritLook(
+  part: BuildingFeatureInput['properties'],
+  parent: BuildingFeatureInput['properties']
+): BuildingFeatureInput['properties'] {
+  const { subtype, class: buildingClass, facade_color, facade_material, roof_color, roof_material } = parent;
+  return { subtype, class: buildingClass, facade_color, facade_material, roof_color, roof_material, ...part };
+}
+
+/** A height from the data, or null when there is none. */
+function getTaggedHeight(props: BuildingFeatureInput['properties']): number | null {
+  if (typeof props.height === 'number' && props.height > 0) return props.height;
+  if (typeof props.num_floors === 'number' && props.num_floors > 0) return props.num_floors * 3.2;
+  return null;
+}
+
+interface ProjectedPolygon {
+  outer: Point[];
+  holes: Point[][];
+  area: number;
+}
+
+/** Project a polygon, wound so walls face outward. Null when it is too small to draw. */
+function projectPolygon(
+  polygon: number[][][],
+  origin: SceneOrigin,
+  lodLevel: number
+): ProjectedPolygon | null {
+  const outer = projectRing(polygon?.[0], origin);
+  if (outer.length < 3) return null;
+  const signed = signedArea(outer);
+  const area = Math.abs(signed);
+  if (area < 1 || (lodLevel === LOD_LOW && area < MIN_BUILDING_AREA_FAR)) return null;
+  if (signed < 0) outer.reverse();
+
+  const holes: Point[][] = [];
+  if (lodLevel !== LOD_LOW) {
+    for (let i = 1; i < polygon.length; i++) {
+      const hole = projectRing(polygon[i], origin);
+      if (hole.length < 3) continue;
+      const holeArea = signedArea(hole);
+      if (Math.abs(holeArea) < 1) continue;
+      if (holeArea > 0) hole.reverse();
+      holes.push(hole);
+    }
+  }
+  return { outer, holes, area };
 }
 
 export async function buildBuildingGeometry(payload: CreateBuildingGeometryPayload): Promise<CreateBuildingGeometryResult> {
-  const { features, origin, lodLevel, defaultHeight, elevationConfig, verticalExaggeration } = payload;
+  const { features, origin, lodLevel, defaultHeight, elevationConfig, verticalExaggeration, fullDetail } = payload;
   if (elevationConfig) await prefetchElevationTiles(features, elevationConfig);
-  const allPositions: number[] = [];
-  const allNormals: number[] = [];
-  const allColors: number[] = [];
-  const allIndices: number[] = [];
-  const allUvs: number[] = [];
+  const writer = createBuildingGeometryWriter();
   const colliders: BuildingColliderBounds[] = [];
-  let vertexOffset = 0;
   let buildingsProcessed = 0;
   let buildingsSkipped = 0;
 
   const partInfos = collectBuildingPartInfos(features);
+  const parents = collectParents(features);
 
   for (let i = 0; i < features.length; i++) {
     const feature = features[i];
     if (feature.properties.is_underground) { buildingsSkipped++; continue; }
 
-    let height = getBuildingHeight(feature.properties, defaultHeight);
+    const isPart = feature.layer === 'building_part';
+    const parent = isPart ? parents.get(String(feature.properties.building_id)) : undefined;
+    const taggedHeight = getTaggedHeight(feature.properties);
+    let height = taggedHeight ?? (parent && getTaggedHeight(parent.properties)) ?? defaultHeight;
     let minHeight = typeof feature.properties.min_height === 'number' && feature.properties.min_height > 0
       ? feature.properties.min_height
       : 0;
@@ -548,62 +382,92 @@ export async function buildBuildingGeometry(payload: CreateBuildingGeometryPaylo
     }
 
     const polygons = feature.type === 'Polygon' ? [feature.coordinates as number[][][]] : feature.coordinates as number[][][][];
-    const color = getBuildingColor(feature);
-    const category = getBuildingCategory(feature);
-    const seed = generateSeed(feature);
-    const variant = seed % 4;
-    const numFloors = typeof feature.properties.num_floors === 'number' ? feature.properties.num_floors : Math.round(height / 3);
+    const anchor = polygons[0]?.[0]?.[0];
+    if (!anchor) { buildingsSkipped++; continue; }
+
     let terrainHeight = 0;
     let terrainSlope = 0;
     if (elevationConfig) {
-      const [minH, maxH] = computeTerrainHeights(feature.coordinates, feature.type, elevationConfig);
+      const [minH, maxH] = computeTerrainHeights(
+        // Parts stand on their building's ground, or stacked parts come apart on a slope
+        (parent ?? feature).coordinates, (parent ?? feature).type, elevationConfig
+      );
       terrainHeight = minH;
       terrainSlope = maxH - minH;
     }
+    const lowest = terrainHeight * verticalExaggeration;
+    const baseY = lowest + BUILDING_TERRAIN_OFFSET + terrainSlope * SLOPE_COMPENSATION_FACTOR;
+
     for (const polygon of polygons) {
-      if (!polygon || !polygon[0] || polygon[0].length < 3) continue;
-      try {
-        const geom = generateBuildingGeometry(
-          polygon,
-          height,
-          minHeight,
-          color,
-          lodLevel,
-          terrainHeight,
-          terrainSlope,
-          verticalExaggeration,
-          origin,
-          category,
-          variant,
-          numFloors
+      const projected = projectPolygon(polygon, origin, lodLevel);
+      if (!projected) { buildingsSkipped++; continue; }
+      const { outer, holes, area } = projected;
+
+      if (taggedHeight === null && !isPart && feature.properties.has_parts !== true) {
+        height = minHeight + estimateHeight(
+          regionAt(anchor[0], anchor[1]),
+          getBuildingCategory(feature),
+          String(feature.properties.class ?? '').toLowerCase(),
+          area,
+          seededRandom(generateSeed(feature) + 1)()
         );
-        if (geom) {
-          colliders.push(geom.collider);
-          for (const v of geom.positions) allPositions.push(v);
-          for (const n of geom.normals) allNormals.push(n);
-          for (const c of geom.colors) allColors.push(c);
-          for (const u of geom.uvs) allUvs.push(u);
-          for (const idx of geom.indices) allIndices.push(idx + vertexOffset);
-          vertexOffset += geom.positions.length / 3;
-          buildingsProcessed++;
-        } else buildingsSkipped++;
-      } catch { buildingsSkipped++; }
+      }
+
+      const box = fitFootprintBox(outer);
+      const style: BuildingStyle = getBuildingStyle(
+        parent ? { ...feature, properties: inheritLook(feature.properties, parent.properties) } : feature,
+        {
+          lng: anchor[0],
+          lat: anchor[1],
+          area,
+          fill: box.fill,
+          aspect: box.halfU / Math.max(0.1, box.halfV),
+          hasHoles: holes.length > 0,
+        },
+        height - minHeight,
+        fullDetail === true
+      );
+      const floating = minHeight > 0;
+      const extrusion: BuildingExtrusion = {
+        outer,
+        holes,
+        area,
+        box,
+        style,
+        bottomY: floating ? baseY + minHeight : lowest - FOUNDATION_DEPTH,
+        baseY: baseY + minHeight,
+        topY: baseY + height,
+        floating,
+        seed: generateSeed(feature),
+        simple: lodLevel === LOD_LOW,
+        fullDetail: fullDetail === true && lodLevel !== LOD_LOW,
+      };
+      if (!writer.addBuilding(extrusion)) { buildingsSkipped++; continue; }
+
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of outer) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+      colliders.push({
+        minX, maxX, minZ, maxZ,
+        minY: extrusion.bottomY,
+        maxY: extrusion.topY,
+        outerRing: outer.flatMap(p => [p.x, p.z]),
+        holes: holes.map(hole => hole.flatMap(p => [p.x, p.z])),
+      });
+      buildingsProcessed++;
     }
   }
 
-  if (allPositions.length === 0) {
+  const geometry: BuildingGeometryBuffers | null = writer.finish();
+  if (!geometry) {
     return { geometry: null, colliders: [], stats: { buildingsProcessed: 0, buildingsSkipped, totalVertices: 0, totalTriangles: 0 } };
   }
 
-  const geometry: BuildingGeometryBuffers = {
-    positions: new Float32Array(allPositions),
-    normals: new Float32Array(allNormals),
-    colors: new Float32Array(allColors),
-    indices: new Uint32Array(allIndices),
-    uvs: new Float32Array(allUvs),
-  };
-
-  return { geometry, colliders, stats: { buildingsProcessed, buildingsSkipped, totalVertices: allPositions.length / 3, totalTriangles: allIndices.length / 3 } };
+  return { geometry, colliders, stats: { buildingsProcessed, buildingsSkipped, totalVertices: geometry.positions.length / 3, totalTriangles: geometry.indices.length / 3 } };
 }
 
 export function getBuildingTransferables(result: CreateBuildingGeometryResult): ArrayBuffer[] {

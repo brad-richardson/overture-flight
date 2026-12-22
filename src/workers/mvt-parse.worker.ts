@@ -4,6 +4,7 @@
  * Uses transferable typed arrays for efficient data transfer
  */
 
+import { BUILDING_LOOK_PROPERTIES } from '../building-style.js';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import type { WorkerRequest, WorkerResponse, CompactFeature, ParseMVTResult } from './types.js';
@@ -125,6 +126,9 @@ function extractProperties(props: Record<string, unknown>): CompactFeature['prop
   if (props.min_height !== undefined) result.min_height = props.min_height as number;
   if (props.num_floors_underground !== undefined) result.num_floors_underground = props.num_floors_underground as number;
   if (props.has_parts !== undefined) result.has_parts = props.has_parts as boolean;
+  for (const key of BUILDING_LOOK_PROPERTIES) {
+    if (props[key] !== undefined) result[key] = props[key];
+  }
 
   // Handle names object
   if (props.names && typeof props.names === 'object') {

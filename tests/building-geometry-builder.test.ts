@@ -143,3 +143,76 @@ describe('buildBuildingGeometry — extrusion robustness', () => {
     expect(maxY).toBeLessThan(86);
   });
 });
+
+describe('buildBuildingGeometry — roofs and facades', () => {
+  const SHAPES = [
+    'flat', 'gabled', 'hipped', 'half_hipped', 'pyramidal', 'skillion', 'saltbox',
+    'gambrel', 'mansard', 'round', 'dome', 'onion',
+  ];
+  // 32 x 22 m, so the ridge direction is clear
+  const rectangle = [[
+    [11.2498, 43.7699], [11.2502, 43.7699], [11.2502, 43.7701], [11.2498, 43.7701], [11.2498, 43.7699],
+  ]];
+
+  it.each(SHAPES)('%s closes over the footprint and keeps the mapped height', async roof_shape => {
+    const { geometry } = await build([
+      building('building', { height: 20, roof_shape, roof_height: 6 }, rectangle),
+    ]);
+    const { positions, normals, indices } = geometry!;
+    const at = (i: number): [number, number, number] =>
+      [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+
+    // Outward faces of a closed shape cancel out; without its underside, exactly
+    // the footprint's area is left over, pointing up.
+    const total = [0, 0, 0];
+    for (let i = 0; i < indices.length; i += 3) {
+      const [a, b, c] = [at(indices[i]), at(indices[i + 1]), at(indices[i + 2])];
+      const p = b.map((v, k) => v - a[k]);
+      const q = c.map((v, k) => v - a[k]);
+      const face = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+      const n = indices[i] * 4;
+      expect(face[0] * normals[n] + face[1] * normals[n + 1] + face[2] * normals[n + 2]).toBeGreaterThan(0);
+      face.forEach((v, k) => { total[k] += v / 2; });
+    }
+    expect(total[0]).toBeCloseTo(0, 1);
+    expect(total[2]).toBeCloseTo(0, 1);
+    expect(total[1]).toBeCloseTo(32 * 22.2, 0);
+    expect(yRange(positions).maxY).toBeCloseTo(BASE_Y + 20, 3);
+  });
+
+  it('puts whole window bays on every wall', async () => {
+    const { geometry } = await build([
+      building('building', { height: 20, roof_shape: 'flat' }, rectangle),
+    ]);
+    const { uvs, normals, indices } = geometry!;
+    for (let i = 0; i < indices.length; i += 3) {
+      const corners = [indices[i], indices[i + 1], indices[i + 2]];
+      if (normals[corners[0] * 4 + 1] !== 0) continue;
+      const bays = corners.map(v => uvs![v * 2] * 32);
+      const across = Math.max(...bays) - Math.min(...bays);
+      expect(across).toBeCloseTo(Math.round(across), 3);
+    }
+  });
+
+  it('gives unmapped heights a varied, repeatable estimate', async () => {
+    const topOf = async (id: string): Promise<number> =>
+      yRange((await build([building('building', { id })])).geometry!.positions).maxY;
+    expect(await topOf('one')).toBe(await topOf('one'));
+    expect(await topOf('one')).not.toBe(await topOf('two'));
+  });
+
+  it('lets parts inherit the look of their building', async () => {
+    const parent = building('building', { id: 'p', has_parts: true, facade_color: '#204060' });
+    const own = await build([building('building', { id: 'x', height: 20, facade_color: '#204060', roof_shape: 'flat' })]);
+    const part = await build([parent, building('building_part', { id: 'x', building_id: 'p', height: 20, roof_shape: 'flat' })]);
+    const topWallColor = (r: typeof own): number[] => {
+      const { colors, normals } = r.geometry!;
+      let brightest = [0, 0, 0];
+      for (let i = 0; i < normals.length; i += 4) {
+        if (normals[i + 1] === 0 && colors[i + 2] > brightest[2]) brightest = [...colors.slice(i, i + 3)];
+      }
+      return brightest;
+    };
+    expect(topWallColor(part)).toEqual(topWallColor(own));
+  });
+});
