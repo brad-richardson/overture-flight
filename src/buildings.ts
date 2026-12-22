@@ -13,6 +13,7 @@ import type { StoredFeature } from './feature-picker.js';
 import { getTileSemaphore, TilePriority } from './semaphore.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
 import { getBuildingGeometryWorkerPool } from './workers/index.js';
+import { showReloadNotice } from './ui.js';
 import type {
   BuildingFeatureInput,
   BuildingGeometryBuffers,
@@ -244,6 +245,7 @@ async function createBuildingsForTileInner(
     try {
       const workerPool = getBuildingGeometryWorkerPool();
       const isSupported = await workerPool.isWorkerSupported();
+      if (!isSupported) showReloadNotice('The buildings can\'t load.');
 
       if (isSupported && isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
         // Convert features to worker format

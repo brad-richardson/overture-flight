@@ -1250,7 +1250,7 @@ export class BuildingGeometryWorkerPool {
     }
 
     if (this.workers.length === 0) {
-      console.warn('No building geometry workers could be created, falling back to main thread');
+      console.warn('No building geometry workers could be created, so there will be no buildings');
       this.isSupported = false;
       this.initialized = true;
       return;

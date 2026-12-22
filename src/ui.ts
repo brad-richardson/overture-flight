@@ -57,6 +57,23 @@ export function showCrashMessage(): void {
   }, 1500);
 }
 
+/** Say that something stopped for good, which only loading the page again can fix. */
+export function showReloadNotice(problem: string): void {
+  if (document.getElementById('reload-notice')) return;
+
+  const notice = document.createElement('div');
+  notice.id = 'reload-notice';
+  notice.setAttribute('role', 'alert');
+  notice.append(problem);
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Reload';
+  button.addEventListener('click', () => location.reload());
+  notice.append(button);
+  document.body.append(notice);
+}
+
 /**
  * Initialize autopilot indicator
  */
