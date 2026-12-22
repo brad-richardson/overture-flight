@@ -120,7 +120,7 @@ vi.mock('../src/feature-picker.js', () => ({
 
 vi.mock('../src/semaphore.js', () => ({
   getTileSemaphore: () => state.semaphore,
-  TilePriority: { Z14_GROUND: 0, EXPANDED_TERRAIN: 1 },
+  TilePriority: { Z14_GROUND: 0, BRIDGES: 1, EXPANDED_TERRAIN: 2 },
 }));
 
 vi.mock('../src/profiling/tile-profiler.js', () => ({
@@ -258,6 +258,7 @@ describe('3D roads of a core tile', () => {
     lanes: new Int16Array(12),
     marks: new Uint8Array(12),
     indices: new Uint32Array([0, 1, 2]),
+    sphere: { center: [0, 0, 0], radius: 1 },
   };
   const roadsOf = (group: THREE.Group): THREE.Mesh | undefined =>
     group.children.find(child => child.name === 'roads-3d') as THREE.Mesh | undefined;
@@ -372,6 +373,21 @@ describe('3D roads of a core tile', () => {
     expect(hasExpandedTile(30, 31, 14)).toBe(true);
     expect(await createGroundForTile(60, 61, 14)).not.toBeNull();
     clearAllGroundTiles();
+  });
+
+  it('wait for their turn, unless a far tile is kept for them', async () => {
+    const priorities: number[] = [];
+    state.semaphore = {
+      run: (create: () => Promise<unknown>, priority: number) => { priorities.push(priority); return create(); },
+    };
+    state.roads = async () => roads;
+    await createGroundForTile(70, 71, 14);
+    await vi.waitFor(() => expect(priorities).toEqual([0, 1]));
+
+    await createExpandedGroundForTile(30, 31, 14);
+    const awaited = await createGroundForTile(30, 31, 14);
+    expect(roadsOf(awaited!)).toBeDefined();
+    expect(priorities).toEqual([0, 1, 2, 0]);
   });
 
   it('are not built at all where bridges are painted', async () => {

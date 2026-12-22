@@ -113,11 +113,12 @@ async function showGroundTile(
 ): Promise<THREE.Group | null> {
   const isCurrent = (): boolean => activeTiles.get(key)?.group === group;
   if (bridgesIn3d && isCurrent()) {
-    const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent);
     // This ground has no bridges painted on. If a far tile already shows them,
-    // keep that until the 3D ones are ready. Otherwise they arrive a little
-    // later, like buildings do.
-    if (hasExpandedTile(tileX, tileY, tileZ)) {
+    // keep that until the 3D ones are ready. Otherwise they arrive after the
+    // buildings, because the same workers paint the ground of other tiles.
+    const isAwaited = hasExpandedTile(tileX, tileY, tileZ);
+    const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent, isAwaited);
+    if (isAwaited) {
       await Promise.race([roads, new Promise(resolve => setTimeout(resolve, MAX_BRIDGE_WAIT))]);
     }
   }
