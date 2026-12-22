@@ -473,7 +473,7 @@ export function findFeaturesAtLocation(
   lat: number,
   tolerance: number = 0.0001 // ~11m at equator
 ): StoredFeature[] {
-  const results: StoredFeature[] = [];
+  const found: StoredFeature[] = [];
 
   // Only search tiles that could contain features at this location
   const relevantKeys = getRelevantTileKeys(lng, lat);
@@ -503,7 +503,7 @@ export function findFeaturesAtLocation(
           ? pointInOrNearPolygon(lng, lat, coords, tolerance)
           : pointInPolygonWithHoles(lng, lat, coords);
         if (isMatch) {
-          results.push(feature);
+          found.push(feature);
         }
       } else if (feature.type === 'MultiPolygon') {
         for (const polygon of feature.coordinates as number[][][][]) {
@@ -511,26 +511,35 @@ export function findFeaturesAtLocation(
             ? pointInOrNearPolygon(lng, lat, polygon, tolerance)
             : pointInPolygonWithHoles(lng, lat, polygon);
           if (isMatch) {
-            results.push(feature);
+            found.push(feature);
             break;
           }
         }
       } else if (feature.type === 'LineString') {
         const dist = pointToLineDistance(lng, lat, feature.coordinates as number[][]);
         if (dist < tolerance) {
-          results.push(feature);
+          found.push(feature);
         }
       } else if (feature.type === 'MultiLineString') {
         for (const line of feature.coordinates as number[][][]) {
           const dist = pointToLineDistance(lng, lat, line);
           if (dist < tolerance) {
-            results.push(feature);
+            found.push(feature);
             break;
           }
         }
       }
     }
   }
+
+  // Something large, like a river, is in many tiles. List it once.
+  const seen = new Set<unknown>();
+  const results = found.filter(({ properties: { id } }) => {
+    if (id === undefined) return true;
+    const isNew = !seen.has(id);
+    seen.add(id);
+    return isNew;
+  });
 
   // Sort by layer priority (buildings first, background layers last)
   results.sort((a, b) => {

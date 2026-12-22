@@ -19,6 +19,7 @@ vi.mock('../src/tile-manager.js', () => ({
 
 import {
   findFeaturesAtLocation,
+  getStoredFeatureCount,
   registerTileForLazyPicking,
   setFeaturePickerEnabled,
   unregisterTileForLazyPicking,
@@ -26,11 +27,13 @@ import {
 
 // The key that ground-layer.ts uses
 const KEY = `ground-14/${x}/${y}`;
+const NEXT_KEY = `ground-14/${x + 1}/${y}`;
 const idsAt = (lng: number, lat: number) => findFeaturesAtLocation(lng, lat).map(f => f.properties.id);
 
 describe('clicking the ground', () => {
   afterEach(() => {
     unregisterTileForLazyPicking(KEY);
+    unregisterTileForLazyPicking(NEXT_KEY);
     setFeaturePickerEnabled(false);
   });
 
@@ -40,5 +43,13 @@ describe('clicking the ground', () => {
     await vi.waitFor(() => expect(idsAt(0.015, 0.015)).toEqual(['river']));
     expect(idsAt(0.015, 0.012)).toEqual(['bridge', 'river']);
     expect(idsAt(0.03, 0.03)).toEqual([]);
+  });
+
+  it('lists something that reaches into several tiles once', async () => {
+    setFeaturePickerEnabled(true);
+    registerTileForLazyPicking(x, y, 14, KEY);
+    registerTileForLazyPicking(x + 1, y, 14, NEXT_KEY);
+    await vi.waitFor(() => expect(getStoredFeatureCount().tiles).toBe(2));
+    expect(idsAt(0.015, 0.012)).toEqual(['bridge', 'river']);
   });
 });
