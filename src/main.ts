@@ -26,7 +26,7 @@ import { updateHUD, showCrashMessage, updateAutopilotIndicator } from './ui.js';
 import { initLazyMinimap, updateLazyMinimap } from './minimap-loader.js';
 import { initTileManager, getTilesToLoad, getTilesToUnload, clearDistantWaterPolygonCache } from './tile-manager.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from './buildings.js';
-import { clearFarBuildings, updateFarBuildings } from './far-buildings.js';
+import { clearFarBuildings, getFarBuildingTileCount, updateFarBuildings } from './far-buildings.js';
 import { createBaseLayerForTile, removeBaseLayerGroup } from './base-layer.js';
 import { createTransportationForTile, removeTransportationGroup } from './transportation-layer.js';
 import {
@@ -39,6 +39,7 @@ import {
   removeExpandedTile,
   unloadExpandedTiles,
   clearAllExpandedTiles,
+  getActiveExpandedTileCount,
 } from './ground-texture/index.js';
 import { createTreesForTile, removeTreesGroup } from './tree-layer.js';
 import { preloadElevationTiles, unloadDistantElevationTiles, getTerrainHeightAsync } from './elevation.js';
@@ -49,6 +50,7 @@ import { getLoadingGate } from './loading-gate.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
 import { GRAPHICS_PRESETS, loadSettings, wantsAntialias, type Settings } from './settings.js';
 import { FrameStats } from './frame-stats.js';
+import { createCopyButton, PerfRecorder } from './perf-recorder.js';
 import { initSettingsPanel } from './settings-panel.js';
 import { ResolutionScaler } from './resolution-scaler.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
@@ -169,11 +171,14 @@ let crashRecoveryMinimumAltitude = FLIGHT.MIN_ALTITUDE;
 // Autopilot indicator state (track previous state to avoid unnecessary DOM updates)
 let wasAutopilotActive = false;
 
-// Debug switches: ?fps=1 shows the frame rate, ?aa=0 or ?aa=1 forces edge smoothing
+// Debug switches: ?fps=1 shows the frame rate, ?perf=1 adds a report to copy,
+// ?aa=0 or ?aa=1 forces edge smoothing
 const urlParams = new URLSearchParams(window.location.search);
 
-// FPS tracking (always active for performance gating, display only in dev or with ?fps=1)
+// FPS tracking (always active for performance gating, display only in dev or with ?fps=1 or ?perf=1)
 let fpsElement: HTMLDivElement | null = null;
+// Has to exist before the first download and the first worker
+const perfRecorder = urlParams.get('perf') === '1' ? new PerfRecorder() : null;
 const frameStats = new FrameStats();
 let frameCount = 0;
 let fpsLastTime = 0;
@@ -225,10 +230,10 @@ function applySettings(next: Settings): void {
 window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', updateBasePixelRatio);
 
 function initFpsCounter(): void {
-  if (!import.meta.env.DEV && urlParams.get('fps') !== '1') return;
+  if (!import.meta.env.DEV && urlParams.get('fps') !== '1' && !perfRecorder) return;
 
-  fpsElement = document.createElement('div');
-  fpsElement.style.cssText = `
+  const panel = document.createElement('div');
+  panel.style.cssText = `
     position: fixed;
     top: calc(8px + env(safe-area-inset-top));
     left: 50%;
@@ -242,8 +247,30 @@ function initFpsCounter(): void {
     pointer-events: none;
     z-index: 9999;
   `;
-  document.body.appendChild(fpsElement);
+  fpsElement = document.createElement('div');
+  panel.append(fpsElement);
+  if (perfRecorder) panel.append(createCopyButton(getPerfReport));
+  document.body.appendChild(panel);
   document.addEventListener('visibilitychange', () => frameStats.reset());
+}
+
+function getPerfReport(): string {
+  const { width = 0, height = 0 } = getRenderer()?.domElement ?? {};
+  return perfRecorder!.report({
+    renderer: getRendererType(),
+    antialiased: isAntialiased(),
+    quality: settings.graphicsQuality,
+    width,
+    height,
+    pixelRatio: currentPixelRatio,
+    reduced: resolutionScalingActive,
+    tiles: {
+      near: tileMeshes.size,
+      withBuildings: [...tileMeshes.values()].filter(tile => tile.buildings).length,
+      far: getActiveExpandedTileCount(),
+      farWithBuildings: getFarBuildingTileCount(),
+    },
+  });
 }
 
 /** Averages over the last few seconds, and what is being drawn. */
@@ -262,6 +289,7 @@ function showFrameStats(): void {
 
 function updateFpsTracking(time: number): void {
   if (fpsElement) frameStats.add(time);
+  perfRecorder?.frame(time);
   if (resolutionScaler.frame(time)) updateDynamicResolution();
 
   // Initialize on first call to avoid incorrect FPS calculation
@@ -902,7 +930,8 @@ async function init(): Promise<void> {
     await initializeOvertureSources();
 
     // Initialize Three.js scene
-    await initScene({ antialias });
+    const { renderer } = await initScene({ antialias });
+    perfRecorder?.watchRenderer(renderer, getRendererType());
 
     // Apply saved settings before the first tiles load
     applySettings(settings);
@@ -910,7 +939,7 @@ async function init(): Promise<void> {
       wantsAntialias(next.graphicsQuality, urlParams.get('aa')) !== antialias
     );
 
-    // Initialize FPS counter (in development, or with ?fps=1)
+    // Initialize FPS counter (in development, or with ?fps=1 or ?perf=1)
     initFpsCounter();
 
     // Initialize tile manager (PMTiles sources)

@@ -123,3 +123,8 @@ export function clearFarBuildings(): void {
   lifecycle.invalidate();
   for (const key of [...farTiles.keys()]) removeFarTile(key);
 }
+
+/** How many distant tiles have buildings on screen. */
+export function getFarBuildingTileCount(): number {
+  return [...farTiles.values()].filter(tile => tile.mesh).length;
+}
