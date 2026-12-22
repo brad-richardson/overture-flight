@@ -5,9 +5,9 @@ import { TerrainQuad } from './terrain-quad.js';
 import { createGroundTexture } from './ground-tile-texture.js';
 import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
-import { getScene } from '../scene.js';
+import { getScene, refreshSunShadow } from '../scene.js';
 import { decompressBytes } from '../compress-bytes.js';
-import { GROUND_TEXTURE } from '../constants.js';
+import { GROUND_TEXTURE, ROADS_3D } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -19,11 +19,15 @@ import {
   blobToImageBitmap,
   isTextureCacheEnabled,
 } from '../cache/indexed-db-texture-cache.js';
-import { promoteExpandedToCore, demoteFromCore } from './expanded-ground-layer.js';
+import { addRoadsToTile, removeRoadsFromTile } from './road-layer.js';
+import { promoteExpandedToCore, demoteFromCore, hasExpandedTile } from './expanded-ground-layer.js';
 import {
   createGroundTextureCacheNamespace,
   GROUND_TEXTURE_RENDER_VERSION,
 } from './persistent-cache-identity.js';
+
+/** Longest wait for 3D bridges while a far tile still shows its painted ones, in milliseconds. */
+const MAX_BRIDGE_WAIT = 3000;
 
 // Active ground tiles
 const activeTiles = new Map<string, GroundTileData>();
@@ -124,6 +128,7 @@ async function createGroundForTileInner(
     roadFieldSize: GROUND_TEXTURE.ROAD_FIELD_SIZE,
     includeNeighbors: !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES,
     includeTransportation: true,
+    omitBridges: ROADS_3D.BRIDGES,
     renderVersion: GROUND_TEXTURE_RENDER_VERSION,
   });
 
@@ -176,7 +181,8 @@ async function createGroundForTileInner(
       !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES, // includeNeighbors
       true, // includeTransportation
       isTextureCacheEnabled(),
-      GROUND_TEXTURE.ROAD_FIELD_SIZE
+      GROUND_TEXTURE.ROAD_FIELD_SIZE,
+      ROADS_3D.BRIDGES
     );
     if (result.blob && result.roadsBlob) {
       void cacheTexture(key, result.blob, result.roadsBlob, bounds, persistentCacheNamespace);
@@ -226,8 +232,24 @@ async function createGroundForTileInner(
     });
     quadTransferredToActiveTile = true;
 
+    if (ROADS_3D.BRIDGES) {
+      const isCurrent = (): boolean => activeTiles.get(key)?.group === group;
+      const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent);
+      // This ground has no bridges painted on. If a far tile already shows them,
+      // keep that until the 3D ones are ready. Otherwise they arrive a little
+      // later, like buildings do.
+      if (hasExpandedTile(tileX, tileY, tileZ)) {
+        await Promise.race([roads, new Promise(resolve => setTimeout(resolve, MAX_BRIDGE_WAIT))]);
+        if (!isCurrent()) {
+          loadingTiles.delete(key);
+          return null;
+        }
+      }
+    }
+
     // Add to scene
     scene.add(group);
+    refreshSunShadow();
 
     // Promote: remove any expanded tile at this position (expanded tiles are terrain-only)
     // Core tiles have full features (buildings, etc), so they take precedence
@@ -267,6 +289,7 @@ export function removeGroundGroup(group: THREE.Group): void {
     // Clear promoted status so this position can become an expanded tile again
     demoteFromCore(tileData.x, tileData.y, tileData.z);
 
+    removeRoadsFromTile(tileData.group);
     // The quad owns geometry/material/elevation. The albedo remains cache-owned.
     tileData.quad.dispose({ disposeColorTexture: false });
 
@@ -322,6 +345,7 @@ export function clearAllGroundTiles(): void {
       scene.remove(tileData.group);
     }
 
+    removeRoadsFromTile(tileData.group);
     // The cache is cleared below and remains the sole albedo owner.
     tileData.quad.dispose({ disposeColorTexture: false });
   }

@@ -11,11 +11,15 @@
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import type { RenderedGround, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
+import type { RenderedGround, SceneOrigin, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
 import { renderTileTextureToCanvas } from './offscreen-renderer.js';
-import { isPaintedInfrastructure } from './ground-surfaces.js';
+import { isPaintedInfrastructure, selectPainted } from './ground-surfaces.js';
 import { buildRoadField } from './road-field.js';
 import { AIRPORT_LINE_CLASSES, collectRoadLines } from './road-style.js';
+import { buildRoads, withoutBridges } from './build-roads.js';
+import { getNeededNeighbors, type SourceTile } from './segment-runs.js';
+import type { RoadMeshData } from './road-mesh.js';
+import type { TerrainGrid } from './terrain-surface.js';
 import { compressBytes } from '../compress-bytes.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { parseVectorTileLayers, type FeaturePredicate } from './mvt-layer-parser.js';
@@ -38,6 +42,7 @@ const keepBaseFeature: FeaturePredicate = (layerName, properties) => {
   if (layerName === 'land') return properties.class !== 'tree' && properties.class !== 'shrub';
   if (layerName !== 'infrastructure') return true;
   return isPaintedInfrastructure(properties)
+    || properties.subtype === 'bridge' // Says where bridges are, and how high
     || (typeof properties.class === 'string' && AIRPORT_LINE_CLASSES.includes(properties.class));
 };
 const PARSED_SOURCE_TILE_CACHE_SIZE = 64;
@@ -85,6 +90,24 @@ interface FullPipelineRequest {
     includeTransportation: boolean;
     persistTexture: boolean;
     roadFieldSize: number;
+    /** Leave bridges off the ground, because they are built in 3D. */
+    omitBridges: boolean;
+  };
+}
+
+interface BuildRoadsRequest {
+  type: 'BUILD_ROADS';
+  id: string;
+  payload: {
+    tileX: number;
+    tileY: number;
+    tileZ: number;
+    basePMTilesUrl: string;
+    transportationPMTilesUrl: string;
+    origin: SceneOrigin;
+    /** Drawn ground of the tile and its neighbors, by their distance in tiles. */
+    grids: Array<{ dx: number; dy: number; grid: TerrainGrid }>;
+    raiseAll: boolean;
   };
 }
 
@@ -102,7 +125,7 @@ interface CapabilityRequest {
   id: string;
 }
 
-type WorkerRequest = FullPipelineRequest | InitRequest | CapabilityRequest;
+type WorkerRequest = FullPipelineRequest | BuildRoadsRequest | InitRequest | CapabilityRequest;
 
 /**
  * Initialize PMTiles sources (called once, lazy)
@@ -471,7 +494,8 @@ async function renderFullPipeline(
   includeNeighbors: boolean,
   includeTransportation: boolean,
   persistTexture: boolean,
-  roadFieldSize: number
+  roadFieldSize: number,
+  omitBridges: boolean
 ): Promise<RenderedGround> {
   // Initialize PMTiles if needed
   await initializePMTiles(basePMTilesUrl, transportationPMTilesUrl);
@@ -487,8 +511,13 @@ async function renderFullPipeline(
 
   // Create OffscreenCanvas and render
   const canvas = new OffscreenCanvas(textureSize, textureSize);
-  const roadLines = collectRoadLines(baseFeatures, transportFeatures);
-  renderTileTextureToCanvas(canvas, baseFeatures, bounds, roadFieldSize > 0 ? [] : roadLines);
+  const segments = omitBridges
+    ? withoutBridges(transportFeatures, baseFeatures, bounds,
+      await loadSegments(tileX, tileY, tileZ, getNeededNeighbors({ features: transportFeatures, bounds })))
+    : transportFeatures;
+  const roadLines = collectRoadLines(baseFeatures, segments);
+  renderTileTextureToCanvas(
+    canvas, selectPainted(baseFeatures, omitBridges), bounds, roadFieldSize > 0 ? [] : roadLines);
   const roads = roadFieldSize > 0 ? buildRoadField(roadLines, bounds, roadFieldSize) : undefined;
 
   let blob: Blob | undefined;
@@ -505,6 +534,40 @@ async function renderFullPipeline(
     }
   }
   return { bitmap: canvas.transferToImageBitmap(), roads, blob, roadsBlob };
+}
+
+/** Roads of the neighbors at the given distances. */
+async function loadSegments(
+  tileX: number,
+  tileY: number,
+  tileZ: number,
+  distances: ReadonlyArray<{ dx: number; dy: number }>
+): Promise<SourceTile[]> {
+  return Promise.all(getWrappedTileNeighborhood(tileX, tileY, tileZ, 1)
+    .filter(tile => distances.some(({ dx, dy }) => tile.dx === dx && tile.dy === dy))
+    .map(async ({ x, y }) => ({
+      bounds: tileToBounds(x, y, tileZ),
+      features: await loadTransportationFeatures(x, y, tileZ),
+    })));
+}
+
+/** Build the raised roads and bridges of a tile. Returns null if it has none. */
+async function buildTileRoads(payload: BuildRoadsRequest['payload']): Promise<RoadMeshData | null> {
+  const { tileX, tileY, tileZ, origin, grids, raiseAll } = payload;
+  await initializePMTiles(payload.basePMTilesUrl, payload.transportationPMTilesUrl);
+  const neighborhood = getWrappedTileNeighborhood(tileX, tileY, tileZ, 1)
+    .sort((a, b) => Math.abs(a.dx) + Math.abs(a.dy) - Math.abs(b.dx) - Math.abs(b.dy));
+  const [tiles, base] = await Promise.all([
+    Promise.all(neighborhood.map(async ({ x, y, dx, dy }) => ({
+      dx,
+      dy,
+      bounds: tileToBounds(x, y, tileZ),
+      grid: grids.find(entry => entry.dx === dx && entry.dy === dy)?.grid ?? null,
+      features: await loadTransportationFeatures(x, y, tileZ),
+    }))),
+    loadBaseFeatures(tileX, tileY, tileZ, true),
+  ]);
+  return buildRoads({ origin, tiles, baseFeatures: base, raiseAll });
 }
 
 /**
@@ -560,6 +623,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           includeTransportation,
           persistTexture,
           roadFieldSize,
+          omitBridges,
         } = request.payload;
 
         const result = await renderFullPipeline(
@@ -572,7 +636,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           includeNeighbors,
           includeTransportation,
           persistTexture,
-          roadFieldSize
+          roadFieldSize,
+          omitBridges
         );
 
         const response: WorkerResponse = {
@@ -582,6 +647,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         };
         self.postMessage(response, {
           transfer: result.roads ? [result.bitmap, result.roads.buffer] : [result.bitmap],
+        });
+        break;
+      }
+
+      case 'BUILD_ROADS': {
+        const result = await buildTileRoads(request.payload);
+        const response: WorkerResponse = { type: 'BUILD_ROADS_RESULT', id: request.id, result };
+        self.postMessage(response, {
+          transfer: result
+            ? [result.positions.buffer, result.normals.buffer, result.lanes.buffer, result.marks.buffer,
+              result.indices.buffer]
+            : [],
         });
         break;
       }

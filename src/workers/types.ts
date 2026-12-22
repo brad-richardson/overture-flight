@@ -2,6 +2,8 @@
  * Worker message protocol types for tile rendering
  */
 
+import type { RoadMeshData } from './road-mesh.js';
+
 /**
  * Geographic bounds of a tile
  */
@@ -384,6 +386,7 @@ export type WorkerResponse =
       id: string;
       result: RenderedGround;
     }
+  | { type: 'BUILD_ROADS_RESULT'; id: string; result: RoadMeshData | null }
   | { type: 'CREATE_BASE_GEOMETRY_RESULT'; id: string; result: BaseGeometryResult }
   | { type: 'CREATE_BUILDING_GEOMETRY_RESULT'; id: string; result: CreateBuildingGeometryResult }
   | { type: 'PARSE_MVT_RESULT'; id: string; result: ParseMVTResult }

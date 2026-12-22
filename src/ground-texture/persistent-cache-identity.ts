@@ -13,6 +13,7 @@ export interface GroundTextureCacheIdentity {
   roadFieldSize: number;
   includeNeighbors: boolean;
   includeTransportation: boolean;
+  omitBridges: boolean;
   renderVersion: number;
 }
 
@@ -34,5 +35,6 @@ export function createGroundTextureCacheNamespace(
     `size-${identity.textureSize}-${identity.roadFieldSize}`,
     `neighbors-${identity.includeNeighbors ? 1 : 0}`,
     `transportation-${identity.includeTransportation ? 1 : 0}`,
+    `bridges-${identity.omitBridges ? 0 : 1}`,
   ].join(':');
 }

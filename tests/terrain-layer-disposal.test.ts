@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
     albedoDisposalsByQuad: number;
   }>,
   failElevation: false,
+  roads: async (): Promise<unknown> => null,
 }));
 
 vi.mock('../src/scene.js', async () => {
@@ -18,6 +19,8 @@ vi.mock('../src/scene.js', async () => {
     getScene: () => scene,
     getRendererType: () => 'webgl',
     getOrigin: () => ({ lng: 0, lat: 0 }),
+    getSceneOriginForWorker: () => ({ lng: 0, lat: 0, metersPerDegLng: 111320, metersPerDegLat: 111320 }),
+    refreshSunShadow: () => {},
     geoToWorld: (lng: number, lat: number, alt: number) => ({ x: lng, y: alt, z: -lat }),
   };
 });
@@ -80,6 +83,7 @@ vi.mock('../src/ground-texture/terrain-quad.js', async () => {
 vi.mock('../src/workers/index.js', () => ({
   getFullPipelineWorkerPool: () => ({
     renderTile: async () => ({ bitmap: { close: vi.fn() } }),
+    buildRoads: () => state.roads(),
   }),
 }));
 
@@ -129,6 +133,7 @@ import {
 import {
   clearAllExpandedTiles,
   createExpandedGroundForTile,
+  hasExpandedTile,
   removeExpandedTile,
 } from '../src/ground-texture/expanded-ground-layer.js';
 
@@ -137,6 +142,7 @@ beforeEach(() => {
   clearAllExpandedTiles();
   state.quads.length = 0;
   state.failElevation = false;
+  state.roads = async () => null;
 });
 
 describe('terrain layer disposal paths', () => {
@@ -225,5 +231,47 @@ describe('terrain layer disposal paths', () => {
     clearAllGroundTiles();
     expect(textureDispose).toHaveBeenCalledTimes(1);
     textureDispose.mockRestore();
+  });
+});
+
+describe('3D roads of a core tile', () => {
+  const roads = {
+    positions: new Float32Array(9),
+    normals: new Int8Array(12),
+    lanes: new Int16Array(12),
+    marks: new Uint8Array(12),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  const roadsOf = (group: THREE.Group): THREE.Mesh | undefined =>
+    group.children.find(child => child.name === 'roads-3d') as THREE.Mesh | undefined;
+
+  it('are ready before the far tile with its painted bridges goes away', async () => {
+    await createExpandedGroundForTile(30, 31, 14);
+    let finish: (data: unknown) => void = () => {};
+    state.roads = () => new Promise(resolve => { finish = resolve; });
+    const loading = createGroundForTile(30, 31, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(hasExpandedTile(30, 31, 14)).toBe(true);
+
+    finish(roads);
+    const group = await loading;
+    expect(hasExpandedTile(30, 31, 14)).toBe(false);
+    expect(roadsOf(group!)).toBeDefined();
+  });
+
+  it('are freed with the tile, while their shared material stays', async () => {
+    state.roads = async () => roads;
+    const group = await createGroundForTile(40, 41, 14);
+    await vi.waitFor(() => expect(roadsOf(group!)).toBeDefined());
+    const mesh = roadsOf(group!)!;
+    const freed: string[] = [];
+    mesh.geometry.addEventListener('dispose', () => freed.push('geometry'));
+    (mesh.material as THREE.Material).addEventListener('dispose', () => freed.push('material'));
+    // three lets go of a mesh with a lasting material only on this event.
+    (mesh as unknown as THREE.EventDispatcher<{ dispose: object }>)
+      .addEventListener('dispose', () => freed.push('mesh'));
+
+    removeGroundGroup(group!);
+    expect(freed.sort()).toEqual(['geometry', 'mesh']);
   });
 });

@@ -141,6 +141,22 @@ export const GROUND_TEXTURE: GroundTextureConfig = {
   SKIP_NEIGHBOR_TILES: true,        // Source tiles overlap a little, so neighbors add nothing visible
 };
 
+// Roads and bridges as real shapes standing on the ground, in the core tiles.
+// Add ?roads=flat, ?roads=bridges or ?roads=raised to the address to compare.
+export interface Roads3dConfig {
+  BRIDGES: boolean;               // Build bridges and the ramps up to them
+  RAISE_ALL: boolean;             // Also lift ordinary roads off the ground
+}
+
+const roadsParam = typeof window === 'undefined'
+  ? null
+  : new URLSearchParams(window.location.search).get('roads');
+
+export const ROADS_3D: Roads3dConfig = {
+  BRIDGES: roadsParam !== 'flat',
+  RAISE_ALL: roadsParam === 'raised',
+};
+
 // Expanded terrain settings (Z14 terrain-only outer ring)
 // Loads a larger area of terrain/texture without buildings for extended visibility
 // Helps avoid "edge of world" when flying

@@ -75,6 +75,7 @@ These URL switches also work on the live site, before the `#`:
 
 - `?fps=1` shows the frame rate, the slowest recent frame and the renderer in use
 - `?aa=0` or `?aa=1` turns edge smoothing off or on, whatever the graphics quality
+- `?roads=flat`, `?roads=bridges` or `?roads=raised` paints all roads on the ground, builds only bridges in 3D, or raises streets too
 - `?webgpu=0` uses WebGL
 
 ### Production Build
