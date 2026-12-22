@@ -57,14 +57,17 @@ export function showCrashMessage(): void {
   }, 1500);
 }
 
-let hasMentionedBuildings = false;
+const mentioned = new Set<string>();
 
 /** Said once, or it would come back with every new tile. */
-export function showNoBuildingsNotice(): void {
-  if (hasMentionedBuildings || document.getElementById('reload-notice')) return;
-  hasMentionedBuildings = true;
-  showReloadNotice('The buildings can\'t load.');
+function showOnce(problem: string): void {
+  if (mentioned.has(problem) || document.getElementById('reload-notice')) return;
+  mentioned.add(problem);
+  showReloadNotice(problem);
 }
+
+export const showNoBuildingsNotice = (): void => showOnce('The buildings can\'t load.');
+export const showNoGroundNotice = (): void => showOnce('The ground can\'t load.');
 
 export function showGraphicsLostNotice(): void {
   document.getElementById('reload-notice')?.remove();

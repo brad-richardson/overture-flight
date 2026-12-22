@@ -8,7 +8,8 @@ import { tileToBounds, lngLatToTile } from '../tile-manager.js';
 import { getScene } from '../scene.js';
 import { EXPANDED_TERRAIN, GROUND_TEXTURE } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
+import { TilePriority } from '../semaphore.js';
+import { createWithGroundWorkers, NEEDS_WORKERS } from './ground-workers.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
 import { disposeTexture } from '../renderer/texture-disposal.js';
 import {
@@ -167,15 +168,11 @@ export async function createExpandedGroundForTile(
 
   // Use semaphore to limit concurrent tile processing
   // EXPANDED_TERRAIN has lowest priority (after buildings)
-  const semaphore = getTileSemaphore();
   try {
-    if (semaphore) {
-      return await semaphore.run(
-        () => createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken),
-        TilePriority.EXPANDED_TERRAIN
-      );
-    }
-    return await createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken);
+    return await createWithGroundWorkers(
+      () => createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken),
+      TilePriority.EXPANDED_TERRAIN
+    );
   } finally {
     expandedLifecycle.release(loadToken);
   }
@@ -190,7 +187,7 @@ async function createExpandedGroundForTileInner(
   tileZ: number,
   key: string,
   loadToken: TileLifecycleToken<string>
-): Promise<THREE.Group | null> {
+): Promise<THREE.Group | null | typeof NEEDS_WORKERS> {
   const scene = getScene();
   if (!scene) {
     return null;
@@ -206,6 +203,7 @@ async function createExpandedGroundForTileInner(
   if (!texture) {
     // Full pipeline: fetch, parse, render all in worker (same as core tiles)
     const fullPipelinePool = getFullPipelineWorkerPool();
+    if (!fullPipelinePool.isReady) return NEEDS_WORKERS;
     const overtureSources = getOvertureSources();
     const result = await fullPipelinePool.renderTile(
       tileX,
