@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildingFeatureBelongsToTile,
   lngLatToTile,
   mapTileToSourceZoom,
   tileToBounds,
   type ParsedFeature,
   tileToWorldBounds,
 } from '../src/tile-manager.js';
+import { buildingFeatureBelongsToTile } from '../src/workers/building-tile.js';
 import { getOrigin, setOrigin } from '../src/scene.js';
 
 function polygonAt(lng: number, lat: number, type: 'Polygon' | 'MultiPolygon'): ParsedFeature {

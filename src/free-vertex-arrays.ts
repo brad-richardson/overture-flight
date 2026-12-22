@@ -6,7 +6,7 @@ import { getCamera, getRendererType } from './scene.js';
  * that never changes. three keeps them otherwise, so every tile counts twice.
  *
  * Nothing can read the shape in JavaScript afterwards, so such a mesh needs its
- * own way to be clicked, and its bounds are worked out here.
+ * own way to be clicked, and its bounds are worked out here if it has none.
  *
  * Only for WebGPU: when a browser takes away a WebGL context and gives it back,
  * three uploads the arrays again. After losing a WebGPU device it stops drawing
@@ -14,7 +14,7 @@ import { getCamera, getRendererType } from './scene.js';
  */
 export function freeVertexArraysOnceDrawn(mesh: THREE.Mesh): void {
   if (getRendererType() !== 'webgpu') return;
-  mesh.geometry.computeBoundingSphere();
+  if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
   mesh.onAfterRender = (_renderer, _scene, camera) => {
     // The shadow map may be drawn first, and only uploads the positions. Letting
     // go of the rest at that point would turn the mesh black.
