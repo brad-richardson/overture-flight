@@ -34,6 +34,8 @@ const road = (points: number[][], widthPixels: number, extra: Partial<RoadLine> 
 });
 const distanceAt = (field: Uint8Array, x: number, y: number): number =>
   (field[(y * SIZE + x) * ROAD_FIELD_CHANNELS] / 255) * ROAD_FIELD_SPAN - ROAD_FIELD_OUTSIDE;
+const pathAt = (field: Uint8Array, x: number, y: number): number =>
+  (field[(y * SIZE + x) * ROAD_FIELD_CHANNELS + 2] / 255) * ROAD_FIELD_SPAN - ROAD_FIELD_OUTSIDE;
 const toneAt = (field: Uint8Array, x: number, y: number): number =>
   field[(y * SIZE + x) * ROAD_FIELD_CHANNELS + 1] / 255;
 
@@ -94,6 +96,27 @@ describe('road field', () => {
     expect(toneAt(field, 32, 10)).toBeCloseTo(0.75, 1);
   });
 
+  it('keeps paths apart from roads, in a channel of their own', () => {
+    const path = road([[0, 32], [63, 32]], 4, { tone: 0.75 });
+    const field = buildRoadField([path], BOUNDS, SIZE);
+    expect(field[(32 * SIZE + 30) * ROAD_FIELD_CHANNELS]).toBe(0);
+    expect(pathAt(field, 30, 32)).toBeCloseTo(2, 1);
+    expect(pathAt(field, 30, 34)).toBeCloseTo(0, 1);
+  });
+
+  it('closes a gap too narrow to store between two paths, but not a wider one', () => {
+    const paths = (gap: number): Uint8Array => buildRoadField([
+      road([[0, 20], [63, 23]], 4, { tone: 0.75 }),
+      road([[0, 24 + gap], [63, 27 + gap]], 4, { tone: 0.75 }),
+    ], BOUNDS, SIZE);
+    for (let x = 2; x < 62; x++) {
+      const from = 20 + (3 * x) / 63;
+      const inGap = (gap: number): number => pathAt(paths(gap), x, Math.round(from + 2 + gap / 2));
+      expect(inGap(0.6)).toBeGreaterThan(0);
+      expect(inGap(4)).toBeLessThan(-1);
+    }
+  });
+
   it('accepts roads that leave the tile or have repeated points', () => {
     const field = buildRoadField([
       road([[-500, 20], [500, 20]], 4),
@@ -147,11 +170,12 @@ describe('road styles', () => {
     expect(getRoadStyle({ subtype: 'road', class: 'primary', level_rules: 'not json' })).not.toBeNull();
   });
 
-  it('collects runways along with roads, but not other infrastructure', () => {
+  it('collects runways and weirs along with roads, but not other infrastructure', () => {
     const coordinates = [[0, 0], [1, 1]];
     const lines = collectRoadLines(
       [
         { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'airport', class: 'runway' }, coordinates },
+        { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'water', class: 'weir' }, coordinates },
         { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'pier', class: 'pier' }, coordinates },
       ],
       [
@@ -159,7 +183,7 @@ describe('road styles', () => {
         { type: 'Point', layer: 'connector', properties: {}, coordinates: [0, 0] },
       ]
     );
-    expect(lines.map(l => l.lines.length)).toEqual([2, 1]);
+    expect(lines.map(l => l.lines.length)).toEqual([2, 1, 1]);
   });
 
   it('draws runways wider and lighter than taxiways', () => {

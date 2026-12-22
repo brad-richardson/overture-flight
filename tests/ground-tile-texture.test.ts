@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { compressBytes, decompressBytes } from '../src/compress-bytes.js';
 import { createDetailPixels } from '../src/ground-texture/ground-detail.js';
+import { ROAD_FIELD_CHANNELS } from '../src/workers/road-field.js';
 import { createGroundTexture, getRoadField } from '../src/ground-texture/ground-tile-texture.js';
 import { applyTerrainShader, removeTerrainShader, setTerrainRoadField } from '../src/ground-texture/terrain-shader.js';
 
@@ -10,7 +11,7 @@ const bitmap = { width: 4, height: 4, close: vi.fn() } as unknown as ImageBitmap
 
 describe('ground texture', () => {
   it('carries its road field and frees it with the texture', () => {
-    const texture = createGroundTexture({ bitmap, roads: new Uint8Array(8 * 8 * 2) }, bounds);
+    const texture = createGroundTexture({ bitmap, roads: new Uint8Array(8 * 8 * ROAD_FIELD_CHANNELS) }, bounds);
     const roads = getRoadField(texture)!;
     expect(roads.texture.image.width).toBe(8);
     expect(roads.metersPerPixel).toBeCloseTo((0.02 * 111320 * Math.cos(43.77 * Math.PI / 180)) / 8, 3);
@@ -65,7 +66,7 @@ describe('WebGL ground shader', () => {
       tileCenter: new THREE.Vector3(),
       tileDimensions: { width: 1, height: 1 },
     });
-    const texture = createGroundTexture({ bitmap, roads: new Uint8Array(8 * 8 * 2) }, bounds);
+    const texture = createGroundTexture({ bitmap, roads: new Uint8Array(8 * 8 * ROAD_FIELD_CHANNELS) }, bounds);
     const roads = getRoadField(texture);
     setTerrainRoadField(material, roads);
     expect(material.defines).toHaveProperty('GROUND_ROADS');

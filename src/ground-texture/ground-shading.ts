@@ -3,7 +3,7 @@
  * terrain shaders so both draw the same picture.
  *
  * The texture on a tile is coarse, so up close it needs help. The shaders draw
- * crisp roads from the road field, and add a little procedural texture that
+ * crisp roads and shores from the road field, and add a little procedural texture that
  * follows the painted color: treetops on dark green, ripples on blue.
  */
 
@@ -12,6 +12,7 @@ import { HORIZON_COLOR, ZENITH_COLOR } from '../sky.js';
 import { createDetailPixels, DETAIL_SIZE } from './ground-detail.js';
 import { ROAD_FIELD_OUTSIDE, ROAD_FIELD_SPAN } from '../workers/road-field.js';
 import { ROAD_RAMP } from '../workers/road-style.js';
+import { LAKE_COLOR, OCEAN_COLOR } from '../workers/ground-surfaces.js';
 
 export const GROUND_SHADING = {
   /** Size of one repeat of the detail texture on the ground, in meters. */
@@ -42,9 +43,12 @@ export const GROUND_SHADING = {
   /** Pale verge or pavement beside a road: width in meters, and strength. */
   VERGE_WIDTH: 2.2,
   VERGE_STRENGTH: 0.35,
-  /** Tones that count as asphalt and get a verge. Paths don't. */
-  VERGE_TONE_FULL: 0.45,
-  VERGE_TONE_NONE: 0.65,
+  /** The road field has roads up to this tone, and paths from the other one on. */
+  ROAD_TONE_MAX: 0.5,
+  PATH_TONE_MIN: 0.75,
+  /** Below water, the field has a tone near 1 for lakes and 0 for the rest. */
+  LAKE_FROM: 0.85,
+  LAKE_TO: 1,
   /**
    * Once a road is thinner than a screen pixel its edge can't be found, so its
    * coverage is estimated from the average of the field instead. This turns
@@ -56,7 +60,7 @@ export const GROUND_SHADING = {
   FAR_TO: 2,
 } as const;
 
-export { HORIZON_COLOR, ZENITH_COLOR, ROAD_FIELD_OUTSIDE, ROAD_FIELD_SPAN, ROAD_RAMP };
+export { LAKE_COLOR, OCEAN_COLOR, HORIZON_COLOR, ZENITH_COLOR, ROAD_FIELD_OUTSIDE, ROAD_FIELD_SPAN, ROAD_RAMP };
 
 let detailTexture: THREE.DataTexture | null = null;
 
