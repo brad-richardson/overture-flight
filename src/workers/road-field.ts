@@ -69,9 +69,22 @@ class Neighbors {
   /** The same distance as in the field, to the closest line on the other side. */
   readonly across: Uint8Array;
 
-  constructor(size: number) {
+  private static last: Neighbors | null = null;
+
+  private constructor(size: number) {
     this.toward = new Int8Array(size * size * 2);
     this.across = new Uint8Array(size * size);
+  }
+
+  /** An empty one. All tiles take turns with the same memory. */
+  static getEmpty(size: number): Neighbors {
+    const { last } = Neighbors;
+    if (last?.across.length === size * size) {
+      last.toward.fill(0);
+      last.across.fill(0);
+      return last;
+    }
+    return (Neighbors.last = new Neighbors(size));
   }
 }
 
@@ -163,7 +176,7 @@ export function buildRoadField(
   for (const channel of [PATH_CHANNEL, ROAD_CHANNEL]) {
     const lines = sorted.filter(road => isPath(road) === (channel === PATH_CHANNEL));
     if (lines.length === 0) continue;
-    const neighbors = new Neighbors(size);
+    const neighbors = Neighbors.getEmpty(size);
     for (const road of lines) {
       for (const line of road.lines) {
         addLineDistance(
