@@ -96,4 +96,16 @@ describe('ResolutionScaler', () => {
     }
     expect(sim.changes).toEqual([]);
   });
+
+  it('forgives a few missed frames on a 30 Hz screen', () => {
+    const { scaler } = new Simulation().run(10, { hz: 30, full: 10, reduced: 8 });
+    expect(scaler.keepsUp(29, 30)).toBe(true);
+    expect(scaler.keepsUp(20, 30)).toBe(false);
+  });
+
+  it('still expects 30 fps from a faster screen', () => {
+    const { scaler } = new Simulation().run(10, { hz: 60, full: 10, reduced: 8 });
+    expect(scaler.keepsUp(30, 30)).toBe(true);
+    expect(scaler.keepsUp(29, 30)).toBe(false);
+  });
 });
