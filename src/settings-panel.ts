@@ -7,11 +7,13 @@ import {
 } from './settings.js';
 
 /**
- * Bind the settings dialog. Changes apply immediately and are saved locally.
+ * Bind the settings dialog. Changes apply immediately and are saved locally,
+ * except the part that `needsReload` reports, which gets a note and a button.
  */
 export function initSettingsPanel(
   initial: Settings,
-  onChange: (settings: Settings) => void
+  onChange: (settings: Settings) => void,
+  needsReload: (settings: Settings) => boolean
 ): void {
   const openButton = document.getElementById('settings-btn');
   const dialog = document.getElementById('settings-dialog') as HTMLDialogElement | null;
@@ -20,6 +22,8 @@ export function initSettingsPanel(
   const sensitivity = document.getElementById('settings-sensitivity') as HTMLInputElement | null;
   const sensitivityValue = document.getElementById('settings-sensitivity-value');
   const graphics = document.getElementById('settings-graphics') as HTMLSelectElement | null;
+  const reloadNote = document.getElementById('settings-reload');
+  const reloadButton = document.getElementById('settings-reload-btn');
   if (!openButton || !dialog || !sensitivity || !sensitivityValue || !graphics) {
     console.warn('Settings elements not found');
     return;
@@ -33,6 +37,7 @@ export function initSettingsPanel(
     sensitivity.value = String(percent);
     sensitivityValue.textContent = `${percent}%`;
     graphics.value = settings.graphicsQuality;
+    if (reloadNote) reloadNote.hidden = !needsReload(settings);
   };
   const apply = (settings: Settings): void => {
     saveSettings(settings);
@@ -47,6 +52,8 @@ export function initSettingsPanel(
   sensitivity.addEventListener('input', applyControls);
   graphics.addEventListener('change', applyControls);
   resetButton?.addEventListener('click', () => apply({ ...DEFAULT_SETTINGS }));
+
+  reloadButton?.addEventListener('click', () => window.location.reload());
 
   // A native modal dialog handles Escape, focus trapping, and focus return.
   openButton.addEventListener('click', () => dialog.showModal());

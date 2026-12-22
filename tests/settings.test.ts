@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CONTROL_SENSITIVITY, DEFAULT_SETTINGS, parseSettings } from '../src/settings.js';
+import { CONTROL_SENSITIVITY, DEFAULT_SETTINGS, parseSettings, wantsAntialias } from '../src/settings.js';
 
 describe('settings validation', () => {
   it('uses defaults for anything unusable', () => {
@@ -21,5 +21,19 @@ describe('settings validation', () => {
       .toBe(CONTROL_SENSITIVITY.MIN);
     expect(parseSettings({ controlSensitivity: 99 }).controlSensitivity)
       .toBe(CONTROL_SENSITIVITY.MAX);
+  });
+});
+
+describe('edge smoothing', () => {
+  it('is off for low quality and on above it', () => {
+    expect(wantsAntialias('low', null)).toBe(false);
+    expect(wantsAntialias('balanced', null)).toBe(true);
+    expect(wantsAntialias('high', null)).toBe(true);
+  });
+
+  it('follows the URL when it says 0 or 1', () => {
+    expect(wantsAntialias('low', '1')).toBe(true);
+    expect(wantsAntialias('high', '0')).toBe(false);
+    expect(wantsAntialias('high', 'yes')).toBe(true);
   });
 });
