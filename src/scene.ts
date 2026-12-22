@@ -132,7 +132,7 @@ export function getSceneOriginForWorker(): {
 /**
  * Initialize the Three.js scene
  */
-export async function initScene(): Promise<{
+export async function initScene({ antialias }: { antialias: boolean }): Promise<{
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
@@ -149,7 +149,7 @@ export async function initScene(): Promise<{
 
   // Create renderer with WebGPU preference and WebGL fallback
   // Use ?webgpu=0 URL param to force WebGL for debugging
-  const rendererResult = await createRenderer({ antialias: false });
+  const rendererResult = await createRenderer({ antialias });
   renderer = rendererResult.renderer;
   rendererType = rendererResult.type;
 
@@ -504,6 +504,13 @@ export function setShadowsEnabled(enabled: boolean): void {
  */
 export function getRendererType(): RendererType {
   return rendererType;
+}
+
+/** Whether edges are really being smoothed. A browser may ignore the request. */
+export function isAntialiased(): boolean {
+  if (!renderer) return false;
+  if (rendererType === 'webgpu') return ((renderer as unknown as { samples: number }).samples ?? 0) > 1;
+  return renderer.getContext().getContextAttributes()?.antialias === true;
 }
 
 /**

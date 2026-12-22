@@ -1,4 +1,4 @@
-import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, updatePlaneShadow, refreshSunShadow, updateHaze, getRenderer, setShadowsEnabled } from './scene.js';
+import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, updatePlaneShadow, refreshSunShadow, updateHaze, getRenderer, getRendererType, isAntialiased, setShadowsEnabled } from './scene.js';
 import {
   initControls,
   updatePlane,
@@ -47,7 +47,8 @@ import { DEFAULT_LOCATION, ELEVATION, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPA
 import { initializeOvertureSources } from './overture-sources.js';
 import { getLoadingGate } from './loading-gate.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
-import { GRAPHICS_PRESETS, loadSettings, type Settings } from './settings.js';
+import { GRAPHICS_PRESETS, loadSettings, wantsAntialias, type Settings } from './settings.js';
+import { FrameStats } from './frame-stats.js';
 import { initSettingsPanel } from './settings-panel.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
@@ -167,8 +168,12 @@ let crashRecoveryMinimumAltitude = FLIGHT.MIN_ALTITUDE;
 // Autopilot indicator state (track previous state to avoid unnecessary DOM updates)
 let wasAutopilotActive = false;
 
-// FPS tracking (always active for performance gating, display only in dev)
+// Debug switches: ?fps=1 shows the frame rate, ?aa=0 or ?aa=1 forces edge smoothing
+const urlParams = new URLSearchParams(window.location.search);
+
+// FPS tracking (always active for performance gating, display only in dev or with ?fps=1)
 let fpsElement: HTMLDivElement | null = null;
+const frameStats = new FrameStats();
 let frameCount = 0;
 let fpsLastTime = 0;
 let currentFps = 60; // Start optimistic, will converge quickly
@@ -182,6 +187,8 @@ const RESOLUTION_REDUCE_FPS = 25;     // Reduce pixel ratio below this FPS
 const RESOLUTION_RESTORE_FPS = 40;    // Restore pixel ratio above this FPS
 const REDUCED_PIXEL_RATIO = 1.0;      // Target when reducing (1.0 = native resolution)
 let settings = loadSettings();
+// Fixed when the renderer is created, so a later quality change needs a reload.
+const antialias = wantsAntialias(settings.graphicsQuality, urlParams.get('aa'));
 const getBasePixelRatio = (): number =>
   Math.min(window.devicePixelRatio, GRAPHICS_PRESETS[settings.graphicsQuality].maxPixelRatio);
 let basePixelRatio = getBasePixelRatio();
@@ -218,25 +225,43 @@ function applySettings(next: Settings): void {
 window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', updateBasePixelRatio);
 
 function initFpsCounter(): void {
-  if (!import.meta.env.DEV) return;
+  if (!import.meta.env.DEV && urlParams.get('fps') !== '1') return;
 
   fpsElement = document.createElement('div');
   fpsElement.style.cssText = `
     position: fixed;
-    top: 8px;
-    right: 8px;
+    top: calc(8px + env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-38%);
     background: rgba(0, 0, 0, 0.7);
     color: #0f0;
-    font-family: monospace;
-    font-size: 14px;
-    padding: 4px 8px;
+    font: 11px/1.35 monospace;
+    white-space: pre;
+    padding: 4px 6px;
     border-radius: 4px;
+    pointer-events: none;
     z-index: 9999;
   `;
   document.body.appendChild(fpsElement);
+  document.addEventListener('visibilitychange', () => frameStats.reset());
+}
+
+/** Averages over the last few seconds, and what is being drawn. */
+function showFrameStats(): void {
+  const renderer = getRenderer();
+  if (!fpsElement || !renderer) return;
+  const { fps, slowest } = frameStats.read();
+  const { width, height } = renderer.domElement;
+  fpsElement.textContent = [
+    `${fps.toFixed(1)} fps`,
+    `slowest ${Math.round(slowest)} ms`,
+    `${getRendererType()} AA ${isAntialiased() ? 'on' : 'off'}`,
+    `${width}x${height}${resolutionScalingActive ? ' low' : ''}`,
+  ].join('\n');
 }
 
 function updateFpsTracking(time: number): void {
+  if (fpsElement) frameStats.add(time);
   // Initialize on first call to avoid incorrect FPS calculation
   // Without this, elapsed would be huge (time since page load) causing very low FPS
   if (fpsLastTime === 0) {
@@ -249,9 +274,7 @@ function updateFpsTracking(time: number): void {
 
   if (elapsed >= 1000) {
     currentFps = Math.round((frameCount * 1000) / elapsed);
-    if (fpsElement) {
-      fpsElement.textContent = `${currentFps} FPS${resolutionScalingActive ? ' (reduced res)' : ''}`;
-    }
+    showFrameStats();
     frameCount = 0;
     fpsLastTime = time;
 
@@ -895,13 +918,15 @@ async function init(): Promise<void> {
     await initializeOvertureSources();
 
     // Initialize Three.js scene
-    await initScene();
+    await initScene({ antialias });
 
     // Apply saved settings before the first tiles load
     applySettings(settings);
-    initSettingsPanel(settings, applySettings);
+    initSettingsPanel(settings, applySettings, next =>
+      wantsAntialias(next.graphicsQuality, urlParams.get('aa')) !== antialias
+    );
 
-    // Initialize FPS counter (development only)
+    // Initialize FPS counter (in development, or with ?fps=1)
     initFpsCounter();
 
     // Initialize tile manager (PMTiles sources)
