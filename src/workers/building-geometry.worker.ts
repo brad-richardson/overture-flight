@@ -35,8 +35,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
 
       case 'CREATE_BUILDING_GEOMETRY': {
-        const { source, skylineOnly = false, ...options } = request.payload;
-        const features = readBuildingTile(source, options.tileX, options.tileY, options.tileZ, skylineOnly);
+        const { source, skylineOnly = false, omitBridgeMasonry, ...options } = request.payload;
+        const features = readBuildingTile(source, options.tileX, options.tileY, options.tileZ, skylineOnly, omitBridgeMasonry);
 
         // Build geometry buffers (async for elevation fetching)
         buildBuildingGeometry({ ...options, features }).then(result => {

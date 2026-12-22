@@ -43,7 +43,9 @@ export class ParsedSourceTileCache {
     identity: ParsedSourceTileIdentity,
     fetchData: () => Promise<ArrayBuffer | null>,
     parse: (data: ArrayBuffer) => ParsedFeature[],
-    onError: (error: unknown) => void
+    onError: (error: unknown) => void,
+    /** Called for every caller that gets nothing because of a failure. */
+    onMissed?: () => void
   ): Promise<ParsedFeature[]> {
     const request = this.cache.getOrLoad(
       parsedSourceTileKey(identity),
@@ -61,6 +63,7 @@ export class ParsedSourceTileCache {
         this.reportedFailures.add(request);
         onError(error);
       }
+      onMissed?.();
       return [];
     }
   }

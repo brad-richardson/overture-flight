@@ -12,6 +12,7 @@ import type { RoadFieldTexture } from './ground-shading.js';
 import { getRoadField } from './ground-tile-texture.js';
 import { disposeTexture } from '../renderer/texture-disposal.js';
 import { getElevationRange } from './terrain-derived-data.js';
+import { TILE_OVERLAP } from '../workers/terrain-surface.js';
 import {
   acquireSharedElevationTexture,
   type ElevationTextureLease,
@@ -63,8 +64,8 @@ export class TerrainQuad {
     this.originalWidth = Math.abs(width);
     this.originalHeight = Math.abs(height);
 
-    // Add small overlap (2 meters) to prevent gaps between tiles
-    this.overlap = 2.0;
+    // Add small overlap to prevent gaps between tiles
+    this.overlap = TILE_OVERLAP;
 
     // Create geometry with terrain skirts
     this.geometry = this.createGeometryWithSkirts(segments);

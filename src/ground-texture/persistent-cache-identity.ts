@@ -4,7 +4,7 @@
  * Bump this whenever styling, layer composition, rendering, or encoding changes
  * can make an existing persisted ground texture visually stale.
  */
-export const GROUND_TEXTURE_RENDER_VERSION = 2;
+export const GROUND_TEXTURE_RENDER_VERSION = 3;
 
 export interface GroundTextureCacheIdentity {
   baseSource: string;
@@ -13,6 +13,7 @@ export interface GroundTextureCacheIdentity {
   roadFieldSize: number;
   includeNeighbors: boolean;
   includeTransportation: boolean;
+  omitBridges: boolean;
   renderVersion: number;
 }
 
@@ -34,5 +35,6 @@ export function createGroundTextureCacheNamespace(
     `size-${identity.textureSize}-${identity.roadFieldSize}`,
     `neighbors-${identity.includeNeighbors ? 1 : 0}`,
     `transportation-${identity.includeTransportation ? 1 : 0}`,
+    `bridges-${identity.omitBridges ? 0 : 1}`,
   ].join(':');
 }

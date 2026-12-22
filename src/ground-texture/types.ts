@@ -77,4 +77,6 @@ export interface GroundTileData {
   z: number;
   /** Unique key for this tile */
   key: string;
+  /** Key of its texture in the cache. */
+  textureKey: string;
 }

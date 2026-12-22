@@ -102,6 +102,16 @@ describe('reading buildings from a downloaded tile', () => {
     expect(names(readBuildingTile(source, TILE.x * 2 + 1, TILE.y * 2, TILE.z + 1, false))).toEqual(['north-east']);
   });
 
+  it('leaves out bridge masonry only where bridges are 3D', () => {
+    const data = encodeTile([
+      { properties: { id: 'pier', class: 'bridge_structure' } },
+      { properties: { id: 'house' } },
+    ]);
+    const read = (omit: boolean) => names(readBuildingTile({ ...TILE, data }, TILE.x, TILE.y, TILE.z, false, omit));
+    expect(read(true)).toEqual(['house']);
+    expect(read(false)).toEqual(['pier', 'house']);
+  });
+
   it('leaves the download intact for other callers', () => {
     const data = encodeTile([{ properties: { id: 'a' } }]);
     const read = () => names(readBuildingTile({ ...TILE, data }, TILE.x, TILE.y, TILE.z, false));
