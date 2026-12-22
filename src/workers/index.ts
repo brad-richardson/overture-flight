@@ -24,6 +24,7 @@ import type {
   ElevationConfig,
 } from './types.js';
 import { WorkerBrokenError } from '../retry-pauses.js';
+import { shareDownloads, stopWorker } from '../shared-downloads.js';
 import { tileQueue } from '../tile-queue.js';
 import { awakeTimeout } from './awake-timeout.js';
 import { getWorkerPoolSize } from './budget.js';
@@ -1621,6 +1622,7 @@ export class FullPipelineWorkerPool {
       new URL('./full-pipeline.worker.ts', import.meta.url),
       { type: 'module' }
     );
+    shareDownloads(worker);
     worker.onmessage = (event) => this.handleMessage(workerIndex, event);
     worker.onerror = (event) => this.handleError(workerIndex, event);
     worker.onmessageerror = () => this.handleMessageError(workerIndex);
@@ -1684,7 +1686,7 @@ export class FullPipelineWorkerPool {
     const state = this.workers[workerIndex];
     if (!state) return;
 
-    state.worker.terminate();
+    stopWorker(state.worker);
     this.rejectTasks(workerIndex, state.ready);
     if (state.ready) {
       this.replaceWorker(workerIndex);
@@ -1877,7 +1879,7 @@ export class FullPipelineWorkerPool {
     this.pendingTasks.clear();
 
     for (const state of this.workers) {
-      state.worker.terminate();
+      stopWorker(state.worker);
     }
     this.workers = [];
   }
@@ -1956,6 +1958,7 @@ export class TreeProcessingWorkerPool {
           new URL('./tree-processing.worker.ts', import.meta.url),
           { type: 'module' }
         );
+        shareDownloads(worker);
 
         const state: WorkerState = {
           worker,
@@ -2097,12 +2100,13 @@ export class TreeProcessingWorkerPool {
 
   private replaceWorker(workerIndex: number): void {
     try {
-      this.workers[workerIndex]?.worker.terminate();
+      if (this.workers[workerIndex]) stopWorker(this.workers[workerIndex].worker);
 
       const worker = new Worker(
         new URL('./tree-processing.worker.ts', import.meta.url),
         { type: 'module' }
       );
+      shareDownloads(worker);
 
       const state: WorkerState = {
         worker,
@@ -2170,7 +2174,7 @@ export class TreeProcessingWorkerPool {
 
   /**
    * Process trees using a worker
-   * Worker fetches PMTiles data directly to avoid structured clone overhead
+   * The worker asks for the map tiles itself, see shared-downloads.ts
    */
   async processTrees(
     tileX: number,
@@ -2235,7 +2239,7 @@ export class TreeProcessingWorkerPool {
     this.pendingTasks.clear();
 
     for (const state of this.workers) {
-      state.worker.terminate();
+      stopWorker(state.worker);
     }
     this.workers = [];
   }

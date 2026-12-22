@@ -1,9 +1,10 @@
-import { PMTiles } from 'pmtiles';
+import type { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import { PROFILING, WORKERS } from './constants.js';
 import { initializeOvertureSources, isUnavailableOvertureSource } from './overture-sources.js';
 import { getOrigin } from './scene.js';
+import { openSharedTiles } from './shared-downloads.js';
 import { getFetchSemaphore, TilePriority } from './semaphore.js';
 import { recordFetchTiming, mark, measure } from './profiling/tile-profiler.js';
 import { getMVTWorkerPool, compactFeatureToFeature } from './workers/index.js';
@@ -183,7 +184,7 @@ export async function initTileManager(): Promise<InitStatus> {
       return null;
     }
 
-    const source = new PMTiles(url);
+    const source = openSharedTiles(url);
     try {
       const header = await retryWithBackoff(() => source.getHeader(), 2, 500);
       return { pmtiles: source, maxZoom: header.maxZoom };
