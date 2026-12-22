@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CONTROL_SENSITIVITY, DEFAULT_SETTINGS, parseSettings, wantsAntialias } from '../src/settings.js';
+import {
+  CONTROL_SENSITIVITY, DEFAULT_SETTINGS, GRAPHICS_PRESETS, parseSettings, wantsAntialias,
+} from '../src/settings.js';
 
 describe('settings validation', () => {
   it('uses defaults for anything unusable', () => {
@@ -35,5 +37,14 @@ describe('edge smoothing', () => {
     expect(wantsAntialias('low', '1')).toBe(true);
     expect(wantsAntialias('high', '0')).toBe(false);
     expect(wantsAntialias('high', 'yes')).toBe(true);
+  });
+});
+
+describe('raised streets', () => {
+  it('need edge smoothing, or their edges would crawl', () => {
+    for (const preset of Object.values(GRAPHICS_PRESETS)) {
+      expect(preset.raisedStreets && !preset.antialias).toBe(false);
+    }
+    expect(GRAPHICS_PRESETS[DEFAULT_SETTINGS.graphicsQuality].raisedStreets).toBe(true);
   });
 });

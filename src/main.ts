@@ -39,6 +39,7 @@ import {
   removeExpandedTile,
   unloadExpandedTiles,
   clearAllExpandedTiles,
+  setStreetsRaised,
 } from './ground-texture/index.js';
 import { createTreesForTile, removeTreesGroup } from './tree-layer.js';
 import { preloadElevationTiles, unloadDistantElevationTiles, getTerrainHeightAsync } from './elevation.js';
@@ -214,6 +215,7 @@ function applySettings(next: Settings): void {
   const graphics = GRAPHICS_PRESETS[settings.graphicsQuality];
   setControlSensitivity(settings.controlSensitivity);
   setShadowsEnabled(graphics.shadows);
+  setStreetsRaised(graphics.raisedStreets);
   updateBasePixelRatio();
   if (!graphics.expandedTerrain) {
     unloadExpandedTiles();

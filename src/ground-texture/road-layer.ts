@@ -17,6 +17,13 @@ import { buildTerrainGrid } from './terrain-grid.js';
 
 const MESH_NAME = 'roads-3d';
 
+let raisesStreets = true;
+
+/** Choose whether tiles that load from now on get raised streets. The URL switch wins. */
+export function setStreetsRaised(raised: boolean): void {
+  raisesStreets = raised;
+}
+
 function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -91,7 +98,7 @@ export async function addRoadsToTile(
       transportationPMTilesUrl: sources.transportation,
       origin,
       grids,
-      raiseAll: ROADS_3D.RAISE_ALL,
+      raiseAll: ROADS_3D.RAISE_ALL ?? raisesStreets,
     });
     if (!data || !isCurrent()) return;
     const mesh = createRoadMesh(data, material);

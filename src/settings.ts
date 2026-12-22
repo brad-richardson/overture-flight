@@ -14,6 +14,8 @@ export interface GraphicsPreset {
   expandedTerrain: boolean;
   /** Smooth edges with 4x multisampling. Only takes effect when the page loads. */
   antialias: boolean;
+  /** Raise streets off the ground, with lane lines. Bridges are always raised. */
+  raisedStreets: boolean;
 }
 
 export const CONTROL_SENSITIVITY = { MIN: 0.5, MAX: 2 } as const;
@@ -25,9 +27,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
 
 /** Automatic resolution scaling still applies on top of every preset. */
 export const GRAPHICS_PRESETS: Readonly<Record<GraphicsQuality, GraphicsPreset>> = {
-  low: { maxPixelRatio: 1, shadows: false, expandedTerrain: false, antialias: false },
-  balanced: { maxPixelRatio: 1.5, shadows: true, expandedTerrain: true, antialias: true },
-  high: { maxPixelRatio: 2, shadows: true, expandedTerrain: true, antialias: true },
+  low: { maxPixelRatio: 1, shadows: false, expandedTerrain: false, antialias: false, raisedStreets: false },
+  balanced: { maxPixelRatio: 1.5, shadows: true, expandedTerrain: true, antialias: true, raisedStreets: true },
+  high: { maxPixelRatio: 2, shadows: true, expandedTerrain: true, antialias: true, raisedStreets: true },
 };
 
 /** Whether to smooth edges. `?aa=0` and `?aa=1` in the URL win over the quality setting. */

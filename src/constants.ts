@@ -145,7 +145,7 @@ export const GROUND_TEXTURE: GroundTextureConfig = {
 // Add ?roads=flat, ?roads=bridges or ?roads=raised to the address to compare.
 export interface Roads3dConfig {
   BRIDGES: boolean;               // Build bridges and the ramps up to them
-  RAISE_ALL: boolean;             // Also lift ordinary roads off the ground
+  RAISE_ALL: boolean | null;      // Also lift ordinary roads off the ground. Null: by graphics quality
 }
 
 const roadsParam = typeof window === 'undefined'
@@ -154,7 +154,7 @@ const roadsParam = typeof window === 'undefined'
 
 export const ROADS_3D: Roads3dConfig = {
   BRIDGES: roadsParam !== 'flat',
-  RAISE_ALL: roadsParam === 'raised',
+  RAISE_ALL: roadsParam === null ? null : roadsParam === 'raised',
 };
 
 // Expanded terrain settings (Z14 terrain-only outer ring)
