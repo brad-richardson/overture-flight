@@ -13,6 +13,16 @@
  */
 
 import * as THREE from 'three';
+import {
+  getDetailTexture,
+  GROUND_SHADING as G,
+  HORIZON_COLOR,
+  ROAD_FIELD_OUTSIDE,
+  ROAD_FIELD_SPAN,
+  ROAD_RAMP,
+  ZENITH_COLOR,
+  type RoadFieldTexture,
+} from './ground-shading.js';
 
 /**
  * Configuration for GPU terrain displacement
@@ -38,6 +48,37 @@ export interface TerrainShaderConfig {
   };
 }
 
+/** Uniform holders stay with the material, so roads can be set after it compiles. */
+interface RoadUniforms {
+  uRoadField: THREE.IUniform<THREE.Texture | null>;
+  uRoadFieldMeters: THREE.IUniform<number>;
+}
+const roadUniforms = new WeakMap<THREE.Material, RoadUniforms>();
+
+function getRoadUniforms(material: THREE.Material): RoadUniforms {
+  let uniforms = roadUniforms.get(material);
+  if (!uniforms) {
+    uniforms = { uRoadField: { value: null }, uRoadFieldMeters: { value: 1 } };
+    roadUniforms.set(material, uniforms);
+  }
+  return uniforms;
+}
+
+/** Draw roads from a road field, or stop doing so. */
+export function setTerrainRoadField(
+  material: THREE.MeshStandardMaterial,
+  roads: RoadFieldTexture | null
+): void {
+  const uniforms = getRoadUniforms(material);
+  uniforms.uRoadField.value = roads?.texture ?? null;
+  uniforms.uRoadFieldMeters.value = roads?.metersPerPixel ?? 1;
+  // A define rather than a branch: distant tiles have no field to read.
+  material.defines ??= {};
+  if (roads) material.defines.GROUND_ROADS = '';
+  else delete material.defines.GROUND_ROADS;
+  material.needsUpdate = true;
+}
+
 type MaterialCompileCallback = THREE.Material['onBeforeCompile'];
 const preTerrainCompileCallbacks = new WeakMap<
   THREE.MeshStandardMaterial,
@@ -54,6 +95,7 @@ const vertexDisplacementPars = /* glsl */ `
   uniform vec4 uTileBounds; // west, east, north, south
   uniform vec2 uTileCenter;
   uniform vec2 uTileDimensions;
+  varying vec2 vGroundPosition;
 
   // Sample elevation from texture
   float sampleElevation(vec2 worldPos) {
@@ -93,6 +135,7 @@ const vertexDisplacementMain = /* glsl */ `
   // Get world position for elevation sampling
   vec3 worldPos3 = (modelMatrix * vec4(transformed, 1.0)).xyz;
   vec2 worldPos2 = vec2(worldPos3.x, worldPos3.z);
+  vGroundPosition = worldPos2;
 
   // Sample elevation
   float elevation = sampleElevation(worldPos2);
@@ -110,6 +153,95 @@ const vertexDisplacementMain = /* glsl */ `
     // Compute terrain normal from gradient
     objectNormal = computeTerrainNormal(worldPos2, elevation);
   }
+`;
+
+const float = (value: number): string => value.toFixed(4);
+const color = (value: THREE.Color): string =>
+  `vec3(${float(value.r)}, ${float(value.g)}, ${float(value.b)})`;
+
+/** GLSL for the color at position `tone` on ROAD_RAMP. */
+const roadRamp = ROAD_RAMP.slice(1).reduce(
+  (previous, stop, i) => `mix(${previous}, ${color(new THREE.Color(stop.color))}, ` +
+    `clamp((tone - ${float(ROAD_RAMP[i].at)}) / ${float(stop.at - ROAD_RAMP[i].at)}, 0.0, 1.0))`,
+  color(new THREE.Color(ROAD_RAMP[0].color))
+);
+
+const groundPars = /* glsl */ `
+  uniform sampler2D uGroundDetail;
+  varying vec2 vGroundPosition;
+  #ifdef GROUND_ROADS
+    uniform sampler2D uRoadField;
+    uniform float uRoadFieldMeters;
+  #endif
+`;
+
+// Keep in step with createGroundNodes in terrain-shader-tsl.ts.
+const groundColorMain = /* glsl */ `
+  float groundWater = 0.0;
+  vec2 groundRipple = vec2(0.0);
+  float groundMirror = 0.0;
+  #ifdef USE_MAP
+    vec4 coarseDetail = texture2D(uGroundDetail, vGroundPosition / ${float(G.COARSE_PERIOD)});
+    vec4 fineDetail = texture2D(uGroundDetail, vGroundPosition / ${float(G.FINE_PERIOD)});
+    vec4 grainDetail = texture2D(uGroundDetail, vGroundPosition / ${float(G.GRAIN_PERIOD)});
+
+    // Wander off the texture grid a little, so soft edges look natural.
+    vec2 mapTexel = 1.0 / vec2(textureSize(map, 0));
+    vec3 ground = texture2D(map, vMapUv + (fineDetail.zw + grainDetail.zw - 1.0) * mapTexel * ${float(G.EDGE_WANDER * 2)}).rgb;
+
+    // Tell the kind of ground from its color.
+    groundWater = smoothstep(${float(G.WATER_FROM)}, ${float(G.WATER_TO)}, ground.b - ground.r);
+    float plants = smoothstep(${float(G.PLANTS_FROM)}, ${float(G.PLANTS_TO)}, ground.g - ground.r);
+    float trees = plants * (1.0 - smoothstep(${float(G.TREES_FULL)}, ${float(G.TREES_NONE)}, ground.g));
+
+    float patches = coarseDetail.r + fineDetail.r + grainDetail.r * 0.7 - 1.35;
+    float mottle = 1.0 + patches * mix(${float(G.PAVED_DETAIL)}, ${float(G.GRASS_DETAIL)}, plants);
+    float canopy = (${float(G.TREE_SHADE)} + ${float(G.TREE_LIGHT)} * fineDetail.g) * (1.0 + (coarseDetail.r - 0.5) * 0.3);
+    ground *= mix(mix(mottle, canopy, trees), 1.0 + patches * ${float(G.WATER_DETAIL)}, groundWater);
+
+    #ifdef GROUND_ROADS
+      vec2 road = texture2D(uRoadField, vMapUv).rg;
+      float inside = road.r * ${float(ROAD_FIELD_SPAN)};
+      float edge = (inside - ${float(ROAD_FIELD_OUTSIDE)}) * uRoadFieldMeters;
+      float pixelMeters = 0.7 * length(vec2(length(dFdx(vGroundPosition)), length(dFdy(vGroundPosition))));
+      float farAway = smoothstep(${float(G.FAR_FROM)}, ${float(G.FAR_TO)}, pixelMeters / uRoadFieldMeters);
+      float blur = max(fwidth(edge), 0.05);
+      float coverage = mix(
+        clamp(edge / blur + 0.5, 0.0, 1.0),
+        clamp(inside * ${float(G.FAR_COVERAGE)}, 0.0, 1.0),
+        farAway
+      );
+      float verge = clamp((edge + ${float(G.VERGE_WIDTH)}) / max(blur, 1.0) + 0.5, 0.0, 1.0)
+        * (1.0 - smoothstep(${float(G.VERGE_TONE_FULL)}, ${float(G.VERGE_TONE_NONE)}, road.g))
+        * ${float(G.VERGE_STRENGTH)} * (1.0 - farAway) * (1.0 - groundWater);
+      // Far off, the tone blends with bare ground, so narrow roads count as asphalt.
+      float tone = mix(road.g, 0.27, farAway * (1.0 - coverage));
+      vec3 roadColor = ${roadRamp};
+      ground = mix(ground, ${color(new THREE.Color(ROAD_RAMP[3].color))}, verge);
+      ground = mix(ground, roadColor * (1.0 + patches * ${float(G.PAVED_DETAIL)}), coverage);
+      groundWater *= 1.0 - coverage;
+    #endif
+
+    // Water mirrors more of the sky the flatter you look at it.
+    float facing = clamp(dot(normalize(vViewPosition), (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz), 0.0, 1.0);
+    groundMirror = groundWater * (0.03 + ${float(G.REFLECTION)} * pow(1.0 - facing, 4.0));
+    groundRipple = (fineDetail.ba + grainDetail.ba * 0.7 - 0.85) * groundWater * ${float(G.RIPPLE)};
+    diffuseColor.rgb *= ground * (1.0 - groundMirror);
+  #endif
+`;
+
+const groundRoughnessMain = /* glsl */ `
+  roughnessFactor = mix(roughnessFactor, ${float(G.WATER_ROUGHNESS)}, groundWater);
+`;
+
+const groundNormalMain = /* glsl */ `
+  normal = normalize(normal + (viewMatrix * vec4(-groundRipple.x, 0.0, -groundRipple.y, 0.0)).xyz);
+`;
+
+const groundEmissiveMain = /* glsl */ `
+  #ifdef USE_MAP
+    totalEmissiveRadiance += mix(${color(HORIZON_COLOR)}, ${color(ZENITH_COLOR)}, facing) * groundMirror;
+  #endif
 `;
 
 /**
@@ -148,6 +280,16 @@ export function applyTerrainShader(
       value: new THREE.Vector2(config.tileDimensions.width, config.tileDimensions.height)
     };
 
+    shader.uniforms.uGroundDetail = { value: getDetailTexture() };
+    Object.assign(shader.uniforms, getRoadUniforms(material));
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${groundPars}`)
+      .replace('#include <map_fragment>', groundColorMain)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${groundRoughnessMain}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${groundNormalMain}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${groundEmissiveMain}`);
+
     // Inject vertex shader code
     shader.vertexShader = shader.vertexShader.replace(
       '#include <common>',
@@ -168,6 +310,7 @@ ${vertexDisplacementMain}`
 
 /** Restore the callback from before terrain injection and drop texture closures. */
 export function removeTerrainShader(material: THREE.MeshStandardMaterial): void {
+  roadUniforms.delete(material);
   const originalOnBeforeCompile = preTerrainCompileCallbacks.get(material);
   if (!originalOnBeforeCompile) return;
 

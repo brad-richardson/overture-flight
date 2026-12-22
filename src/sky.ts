@@ -47,8 +47,8 @@ const DEFAULT_CONFIG: SkyConfig = {
  * The fog and the sky below HAZE_BAND share one color, so distant ground melts
  * into the sky instead of ending at a visible edge.
  */
-const HORIZON_COLOR = new THREE.Color(0xc3d9ea);
-const ZENITH_COLOR = new THREE.Color(0x3f82cf);
+export const HORIZON_COLOR = new THREE.Color(0xc3d9ea);
+export const ZENITH_COLOR = new THREE.Color(0x3f82cf);
 
 /** Height above the horizon (sine of the angle) where the sky starts to turn blue */
 const HAZE_BAND = 0.02;

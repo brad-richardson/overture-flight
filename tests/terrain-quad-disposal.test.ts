@@ -75,6 +75,7 @@ describe('TerrainQuad disposal ownership', () => {
       const shader = {
         uniforms: {},
         vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+        fragmentShader: '',
       } as unknown as THREE.WebGLProgramParametersWithUniforms;
       material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
 
@@ -109,7 +110,7 @@ describe('TerrainQuad disposal ownership', () => {
     quad.dispose();
     quad.dispose();
 
-    expect(setColorTexture).toHaveBeenNthCalledWith(1, albedo);
+    expect(setColorTexture).toHaveBeenNthCalledWith(1, albedo, null);
     expect(setColorTexture).toHaveBeenNthCalledWith(2, null);
     expect(setColorTexture).toHaveBeenCalledTimes(2);
     expect(albedoDispose).toHaveBeenCalledTimes(1);

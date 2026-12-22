@@ -1,137 +1,155 @@
 import { describe, expect, it } from 'vitest';
-import {
-  renderTileTextureToCanvas,
-  getAirportLineStyle,
-} from '../src/workers/offscreen-renderer.js';
+import { renderTileTextureToCanvas } from '../src/workers/offscreen-renderer.js';
+import { collectRoadLines } from '../src/workers/road-style.js';
+import { BASE_LAND_COLOR, getSurface, getWaterColor } from '../src/workers/ground-surfaces.js';
 import type { ParsedFeature, TileBounds } from '../src/workers/types.js';
 
 interface DrawOp {
-  type: 'fill' | 'stroke';
+  type: 'fill' | 'stroke' | 'rect';
   style: string;
-  lineWidth?: number;
+  lineWidth: number;
+  alpha: number;
+  /** Number of separate outlines in the path */
+  outlines: number;
 }
 
-function recordingContext() {
+function recordingCanvas(size = 1024) {
   const ops: DrawOp[] = [];
+  let outlines = 0;
   const ctx = {
-    imageSmoothingEnabled: true,
-    imageSmoothingQuality: 'high',
-    fillStyle: '#000000',
-    strokeStyle: '#000000',
-    lineWidth: 1,
-    lineCap: 'butt',
-    lineJoin: 'miter',
-    save() {},
-    restore() {},
-    beginPath() {},
-    moveTo() {},
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: '', lineJoin: '', globalAlpha: 1,
+    beginPath() { outlines = 0; },
+    moveTo() { outlines++; },
     lineTo() {},
     closePath() {},
-    fillRect() {},
-    fill() { ops.push({ type: 'fill', style: this.fillStyle }); },
-    stroke() { ops.push({ type: 'stroke', style: this.strokeStyle, lineWidth: this.lineWidth }); },
+    record(type: DrawOp['type'], style: string) {
+      ops.push({ type, style, lineWidth: this.lineWidth, alpha: this.globalAlpha, outlines });
+    },
+    fillRect() { this.record('rect', this.fillStyle); },
+    fill() { this.record('fill', this.fillStyle); },
+    stroke() { this.record('stroke', this.strokeStyle); },
   };
-  return { ctx, ops };
+  const canvas = { width: size, height: size, getContext: () => ctx } as unknown as OffscreenCanvas;
+  return { canvas, ops };
 }
 
 const BOUNDS: TileBounds = { west: -71.02, south: 42.36, east: -71.0, north: 42.38 };
+const css = (color: number): string => '#' + color.toString(16).padStart(6, '0');
+
+function square(west: number, south: number, size = 0.002): number[][][] {
+  return [[
+    [west, south], [west + size, south], [west + size, south + size], [west, south + size], [west, south],
+  ]];
+}
+
+function poly(layer: string, properties: Record<string, unknown>, coordinates = square(-71.013, 42.366)): ParsedFeature {
+  return { type: 'Polygon', layer, properties, coordinates };
+}
 
 function line(layer: string, properties: Record<string, unknown>): ParsedFeature {
-  return {
-    type: 'LineString',
-    layer,
-    properties,
-    coordinates: [[-71.015, 42.365], [-71.005, 42.372]],
-  } as ParsedFeature;
-}
-function poly(layer: string, properties: Record<string, unknown>): ParsedFeature {
-  return {
-    type: 'Polygon',
-    layer,
-    properties,
-    coordinates: [[[-71.013, 42.366], [-71.011, 42.366], [-71.011, 42.368], [-71.013, 42.368], [-71.013, 42.366]]],
-  } as ParsedFeature;
+  return { type: 'LineString', layer, properties, coordinates: [[-71.015, 42.365], [-71.005, 42.372]] };
 }
 
-describe('offscreen renderer — airport features', () => {
-  it('draws runways, taxiways, and apron pavement', () => {
-    const { ctx, ops } = recordingContext();
-    const base: ParsedFeature[] = [
-      line('infrastructure', { subtype: 'airport', class: 'runway' }),
-      line('infrastructure', { subtype: 'airport', class: 'taxiway' }),
-      poly('infrastructure', { subtype: 'airport', class: 'apron' }),
-      // Non-airport infrastructure must be ignored by the renderer.
-      line('infrastructure', { subtype: 'power', class: 'minor_line' }),
-    ];
-    renderTileTextureToCanvas(
-      { width: 512, height: 512, getContext: () => ctx } as unknown as OffscreenCanvas,
-      base,
-      [],
-      BOUNDS
-    );
+function fillsOf(features: ParsedFeature[]): string[] {
+  const { canvas, ops } = recordingCanvas();
+  renderTileTextureToCanvas(canvas, features, BOUNDS);
+  return ops.filter(op => op.type === 'fill').map(op => op.style);
+}
 
-    const strokes = ops.filter(o => o.type === 'stroke');
-    const runway = strokes.find(o => o.style === '#c4c8d0'); // light concrete
-    const taxiway = strokes.find(o => o.style === '#74777e'); // mid grey
-    expect(runway).toBeDefined();
-    expect(taxiway).toBeDefined();
-    // Runways read lighter than taxiways so the landing strips stand out.
-    const luminance = (hex: string) => parseInt(hex.slice(1, 3), 16);
-    expect(luminance(runway!.style)).toBeGreaterThan(luminance(taxiway!.style));
-    // Runways are drawn wider than taxiways.
-    expect(runway!.lineWidth!).toBeGreaterThan(taxiway!.lineWidth!);
-    // Apron pavement filled with dark tarmac grey.
-    expect(ops.some(o => o.type === 'fill' && o.style === '#54565c')).toBe(true);
-    // Only the runway and taxiway lines were stroked (power line ignored).
-    expect(strokes.length).toBe(2);
+describe('ground painter', () => {
+  it('paints mapped features over satellite land cover, whatever the input order', () => {
+    const park = poly('land_use', { subtype: 'park', class: 'park' });
+    const pitch = poly('land_use', { subtype: 'recreation', class: 'pitch' });
+    const cover = poly('land_cover', { subtype: 'urban' });
+    const expected = [cover, park, pitch].map(f => css(getSurface(f.layer, f.properties)!.color));
+    expect(fillsOf([pitch, park, cover])).toEqual(expected);
+    expect(fillsOf([cover, pitch, park])).toEqual(expected);
   });
 
-  it('colours managed/golf land_use as vegetation rather than bare land', () => {
-    const { ctx, ops } = recordingContext();
-    const base: ParsedFeature[] = [
-      poly('land_use', { subtype: 'managed', class: 'grass' }),
-      poly('land_use', { subtype: 'golf', class: 'fairway' }),
-      poly('land_use', { subtype: 'horticulture', class: 'garden' }),
-    ];
-    renderTileTextureToCanvas(
-      { width: 256, height: 256, getContext: () => ctx } as unknown as OffscreenCanvas,
-      base,
-      [],
-      BOUNDS
+  it('draws land cover in its recommended order, lowest sort key on top', () => {
+    const cover = (subtype: string, key: number): ParsedFeature =>
+      poly('land_cover', { subtype, cartography: `{"min_zoom":8,"max_zoom":15,"sort_key":${key}}` });
+    expect(fillsOf([cover('forest', 1), cover('grass', 5), cover('shrub', 4)])).toEqual(
+      ['grass', 'shrub', 'forest'].map(subtype => css(getSurface('land_cover', { subtype })!.color))
     );
-    const fills = ops.filter(o => o.type === 'fill').map(o => o.style);
-    expect(fills).toContain('#5a8f4a'); // COLORS.grass — managed/grass and garden
-    expect(fills).toContain('#4a8050'); // COLORS.park — golf/fairway
-    expect(fills).not.toContain('#8fa880'); // never falls through to COLORS.land
   });
 
-  it('does not misclassify lookalike classes via substring matching', () => {
-    const { ctx, ops } = recordingContext();
-    const base: ParsedFeature[] = [
-      // "parking" contains "park", "gravel" contains "grave" — must NOT go green.
-      poly('land_use', { subtype: 'transportation', class: 'parking' }),
-      poly('land_use', { subtype: 'construction', class: 'gravel' }),
-    ];
-    renderTileTextureToCanvas(
-      { width: 256, height: 256, getContext: () => ctx } as unknown as OffscreenCanvas,
-      base,
-      [],
-      BOUNDS
-    );
-    const fills = ops.filter(o => o.type === 'fill').map(o => o.style);
-    expect(fills).not.toContain('#4a8050'); // not park green
-    expect(fills).not.toContain('#5a8f4a'); // not grass green
-    expect(fills.every(f => f === '#8fa880')).toBe(true); // both neutral land
+  it('fills every part of a multipolygon', () => {
+    const { canvas, ops } = recordingCanvas();
+    renderTileTextureToCanvas(canvas, [{
+      type: 'MultiPolygon',
+      layer: 'land_use',
+      properties: { class: 'park' },
+      coordinates: [square(-71.013, 42.366), square(-71.008, 42.37)],
+    }], BOUNDS);
+    const fills = ops.filter(op => op.type === 'fill');
+    expect(fills).toHaveLength(1);
+    expect(fills[0].outlines).toBe(2);
   });
-});
 
-describe('getAirportLineStyle', () => {
-  it('maps airport line classes to widths, widest for runways', () => {
-    expect(getAirportLineStyle('runway')?.widthMeters).toBe(45);
-    expect(getAirportLineStyle('taxiway')?.widthMeters).toBe(22);
-    expect(getAirportLineStyle('taxilane')!.widthMeters)
-      .toBeLessThan(getAirportLineStyle('taxiway')!.widthMeters);
-    expect(getAirportLineStyle('apron')).toBeNull();
-    expect(getAirportLineStyle('nonexistent')).toBeNull();
+  it('skips polygons outside the tile', () => {
+    expect(fillsOf([poly('land_use', { class: 'park' }, square(-70.9, 42.366))])).toEqual([]);
+  });
+
+  it('leaves the ground alone for areas that do not describe it', () => {
+    const { canvas, ops } = recordingCanvas();
+    renderTileTextureToCanvas(canvas, [
+      poly('land_use', { subtype: 'protected', class: 'nature_reserve' }),
+      poly('land', { subtype: 'land', class: 'island' }),
+    ], BOUNDS);
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ type: 'rect', style: css(BASE_LAND_COLOR) });
+  });
+
+  it('draws all shores before any water, so pieces of one sea show no cuts', () => {
+    const { canvas, ops } = recordingCanvas();
+    const sea = (west: number): ParsedFeature =>
+      poly('water', { subtype: 'ocean', class: 'ocean' }, square(west, 42.366));
+    renderTileTextureToCanvas(canvas, [sea(-71.013), sea(-71.011)], BOUNDS);
+    expect(ops.slice(1).map(op => op.type)).toEqual(['stroke', 'stroke', 'fill', 'fill']);
+    expect(ops.at(-1)!.style).toBe(css(getWaterColor({ class: 'ocean' })));
+  });
+
+  it('paints piers over water', () => {
+    const pier = poly('infrastructure', { subtype: 'pier', class: 'pier' });
+    const fills = fillsOf([pier, poly('water', { subtype: 'ocean', class: 'ocean' })]);
+    expect(fills.at(-1)).toBe(css(getSurface('infrastructure', pier.properties)!.color));
+  });
+
+  it('leaves out streams that run underground', () => {
+    const { canvas, ops } = recordingCanvas();
+    renderTileTextureToCanvas(canvas, [
+      line('water', { subtype: 'stream', class: 'stream', level: -1 }),
+    ], BOUNDS);
+    expect(ops.some(op => op.type === 'stroke')).toBe(false);
+  });
+
+  it('paints roads only when asked, small ones first', () => {
+    const roads = collectRoadLines([], [
+      line('segment', { subtype: 'road', class: 'motorway' }),
+      line('segment', { subtype: 'road', class: 'residential' }),
+    ]);
+    const without = recordingCanvas();
+    renderTileTextureToCanvas(without.canvas, [], BOUNDS);
+    expect(without.ops.some(op => op.type === 'stroke')).toBe(false);
+
+    const painted = recordingCanvas();
+    renderTileTextureToCanvas(painted.canvas, [], BOUNDS, roads);
+    const widths = painted.ops.filter(op => op.type === 'stroke').map(op => op.lineWidth);
+    expect(widths).toHaveLength(2);
+    expect(widths[1]).toBeGreaterThan(widths[0]);
+  });
+
+  it('fades roads thinner than a pixel instead of thickening them', () => {
+    const roads = collectRoadLines([], [
+      line('segment', { subtype: 'road', class: 'residential' }),
+      line('segment', { subtype: 'road', class: 'path' }),
+    ]);
+    const { canvas, ops } = recordingCanvas(192);
+    renderTileTextureToCanvas(canvas, [], BOUNDS, roads);
+    const strokes = ops.filter(op => op.type === 'stroke');
+    expect(strokes).toHaveLength(1); // The path would be too faint to see
+    expect(strokes[0].lineWidth).toBe(1);
+    expect(strokes[0].alpha).toBeLessThan(1);
   });
 });

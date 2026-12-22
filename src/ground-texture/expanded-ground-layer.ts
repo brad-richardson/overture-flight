@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import type { GroundTileData } from './types.js';
 import { TileTextureCache } from './tile-texture-cache.js';
 import { TerrainQuad } from './terrain-quad.js';
+import { createGroundTexture } from './ground-tile-texture.js';
+import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds, lngLatToTile } from '../tile-manager.js';
-import { getElevationDataForTile } from '../elevation.js';
-import { getScene, getRendererType } from '../scene.js';
-import { EXPANDED_TERRAIN, ELEVATION, GROUND_TEXTURE } from '../constants.js';
+import { getScene } from '../scene.js';
+import { EXPANDED_TERRAIN, GROUND_TEXTURE } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { getTileSemaphore, TilePriority } from '../semaphore.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -225,16 +226,7 @@ async function createExpandedGroundForTileInner(
       return null;
     }
 
-    // Create texture from ImageBitmap
-    const workerTexture = new THREE.Texture(bitmap);
-    workerTexture.flipY = false;
-    workerTexture.minFilter = THREE.LinearMipmapLinearFilter;
-    workerTexture.magFilter = THREE.LinearFilter;
-    workerTexture.generateMipmaps = true;
-    workerTexture.colorSpace = THREE.SRGBColorSpace;
-    workerTexture.needsUpdate = true;
-
-    texture = workerTexture as unknown as THREE.CanvasTexture;
+    texture = createGroundTexture(result, bounds);
 
     if (useCache) {
       cache.set(key, texture, bounds);
@@ -248,35 +240,7 @@ async function createExpandedGroundForTileInner(
 
   try {
     // Apply terrain elevation
-    if (ELEVATION.TERRAIN_ENABLED) {
-      // GPU path: use vertex shader displacement
-      // Use integer tile math for deterministic elevation tile selection
-      // Ground tile is Z14, elevation is Z12, so shift by 2 bits (14 - 12 = 2)
-      const zoomDiff = tileZ - ELEVATION.ZOOM;
-      const elevTileX = tileX >> zoomDiff;
-      const elevTileY = tileY >> zoomDiff;
-
-      const elevationData = await getElevationDataForTile(elevTileX, elevTileY);
-      if (elevationData) {
-        // Use WebGPU or WebGL displacement path based on renderer type
-        const rendererType = getRendererType();
-        if (rendererType === 'webgpu') {
-          await quad.applyGPUDisplacementWebGPU(
-            elevationData.heights,
-            ELEVATION.TILE_SIZE,
-            elevationData.bounds,
-            ELEVATION.VERTICAL_EXAGGERATION
-          );
-        } else {
-          quad.applyGPUDisplacement(
-            elevationData.heights,
-            ELEVATION.TILE_SIZE,
-            elevationData.bounds,
-            ELEVATION.VERTICAL_EXAGGERATION
-          );
-        }
-      }
-    }
+    await applyTileElevation(quad, tileX, tileY, tileZ, bounds);
 
     // This is the final async boundary before active-map and scene mutation.
     if (!expandedLifecycle.isCurrent(loadToken) || promotedTiles.has(key)) {

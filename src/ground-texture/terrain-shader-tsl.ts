@@ -10,6 +10,16 @@
 
 import * as THREE from 'three';
 import { getHalfFloatElevationData } from './terrain-derived-data.js';
+import {
+  getDetailTexture,
+  GROUND_SHADING as G,
+  HORIZON_COLOR,
+  ROAD_FIELD_OUTSIDE,
+  ROAD_FIELD_SPAN,
+  ROAD_RAMP,
+  ZENITH_COLOR,
+  type RoadFieldTexture,
+} from './ground-shading.js';
 
 // WebGPU module types (dynamically imported)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -68,6 +78,8 @@ export interface TSLTerrainConfig {
   };
   /** Optional color texture to apply */
   colorTexture?: THREE.Texture;
+  /** Roads that go with the color texture */
+  roads?: RoadFieldTexture | null;
 }
 
 /**
@@ -76,7 +88,81 @@ export interface TSLTerrainConfig {
 export interface TSLTerrainMaterialResult {
   material: THREE.Material;
   /** Method to update the color texture after material creation */
-  setColorTexture: (texture: THREE.Texture | null) => void;
+  setColorTexture: (texture: THREE.Texture | null, roads?: RoadFieldTexture | null) => void;
+}
+
+/**
+ * Color, gloss, ripples and sky reflection of the ground.
+ * Keep in step with groundColorMain in terrain-shader.ts.
+ */
+function createGroundNodes(
+  TSL: TSLModule,
+  colorTexture: THREE.Texture,
+  roads: RoadFieldTexture | null
+): { color: any; roughness: any; ripple: any; emissive: any } {
+  const position = TSL.positionWorld.xz;
+  const detail = getDetailTexture();
+  const coarse = TSL.texture(detail, position.div(G.COARSE_PERIOD));
+  const fine = TSL.texture(detail, position.div(G.FINE_PERIOD));
+  const grain = TSL.texture(detail, position.div(G.GRAIN_PERIOD));
+
+  // Wander off the texture grid a little, so soft edges look natural.
+  const image = colorTexture.image as { width: number; height: number };
+  const wander = fine.zw.add(grain.zw).sub(1).mul(TSL.vec2(1 / image.width, 1 / image.height)).mul(G.EDGE_WANDER * 2);
+  let ground = TSL.texture(colorTexture, TSL.uv().add(wander)).rgb;
+
+  // Tell the kind of ground from its color.
+  let water = TSL.smoothstep(G.WATER_FROM, G.WATER_TO, ground.b.sub(ground.r));
+  const plants = TSL.smoothstep(G.PLANTS_FROM, G.PLANTS_TO, ground.g.sub(ground.r));
+  const trees = plants.mul(TSL.smoothstep(G.TREES_FULL, G.TREES_NONE, ground.g).oneMinus());
+
+  const patches = coarse.r.add(fine.r).add(grain.r.mul(0.7)).sub(1.35);
+  const mottle = patches.mul(TSL.mix(G.PAVED_DETAIL, G.GRASS_DETAIL, plants)).add(1);
+  const canopy = fine.g.mul(G.TREE_LIGHT).add(G.TREE_SHADE).mul(coarse.r.sub(0.5).mul(0.3).add(1));
+  ground = ground.mul(TSL.mix(
+    TSL.mix(mottle, canopy, trees), patches.mul(G.WATER_DETAIL).add(1), water));
+
+  if (roads) {
+    const road = TSL.texture(roads.texture, TSL.uv());
+    const meters = TSL.uniform(roads.metersPerPixel);
+    const inside = road.r.mul(ROAD_FIELD_SPAN);
+    const edge = inside.sub(ROAD_FIELD_OUTSIDE).mul(meters);
+    const pixelMeters = TSL.length(TSL.vec2(
+      TSL.length(TSL.dFdx(position)), TSL.length(TSL.dFdy(position)))).mul(0.7);
+    const farAway = TSL.smoothstep(G.FAR_FROM, G.FAR_TO, pixelMeters.div(meters));
+    const blur = TSL.max(TSL.fwidth(edge), 0.05);
+    const coverage = TSL.mix(
+      TSL.clamp(edge.div(blur).add(0.5), 0, 1),
+      TSL.clamp(inside.mul(G.FAR_COVERAGE), 0, 1),
+      farAway
+    );
+    const verge = TSL.clamp(edge.add(G.VERGE_WIDTH).div(TSL.max(blur, 1)).add(0.5), 0, 1)
+      .mul(TSL.smoothstep(G.VERGE_TONE_FULL, G.VERGE_TONE_NONE, road.g).oneMinus())
+      .mul(G.VERGE_STRENGTH).mul(farAway.oneMinus()).mul(water.oneMinus());
+    // Far off, the tone blends with bare ground, so narrow roads count as asphalt.
+    const tone = TSL.mix(road.g, 0.27, farAway.mul(coverage.oneMinus()));
+    let roadColor = TSL.color(ROAD_RAMP[0].color);
+    for (let i = 1; i < ROAD_RAMP.length; i++) {
+      const from = ROAD_RAMP[i - 1].at;
+      const step = TSL.clamp(tone.sub(from).div(ROAD_RAMP[i].at - from), 0, 1);
+      roadColor = TSL.mix(roadColor, TSL.color(ROAD_RAMP[i].color), step);
+    }
+    ground = TSL.mix(ground, TSL.color(ROAD_RAMP[3].color), verge);
+    ground = TSL.mix(ground, roadColor.mul(patches.mul(G.PAVED_DETAIL).add(1)), coverage);
+    water = water.mul(coverage.oneMinus());
+  }
+
+  // Water mirrors more of the sky the flatter you look at it.
+  const facing = TSL.clamp(
+    TSL.dot(TSL.positionViewDirection, TSL.cameraViewMatrix.transformDirection(TSL.vec3(0, 1, 0))), 0, 1);
+  const mirror = water.mul(TSL.pow(facing.oneMinus(), 4).mul(G.REFLECTION).add(0.03));
+  const ripple = fine.ba.add(grain.ba.mul(0.7)).sub(0.85).mul(water).mul(G.RIPPLE);
+  return {
+    color: ground.mul(mirror.oneMinus()),
+    roughness: TSL.mix(0.9, G.WATER_ROUGHNESS, water),
+    ripple: TSL.vec3(ripple.x.negate(), 0, ripple.y.negate()),
+    emissive: TSL.mix(TSL.color(HORIZON_COLOR), TSL.color(ZENITH_COLOR), facing).mul(mirror),
+  };
 }
 
 /**
@@ -166,10 +252,10 @@ export async function createTSLTerrainMaterial(
     return TSL.vec3(pos.x, finalY, pos.z);
   })();
 
-  // Normal node: Computes terrain normal from elevation gradient
+  // Terrain normal: Computes terrain normal from elevation gradient
   // CRITICAL: Without this, lighting will be broken on displaced terrain
   // Skirt vertices keep their original outward-pointing normals
-  const normalNode = TSL.Fn(() => {
+  const worldNormal = TSL.varying(TSL.Fn(() => {
     const pos = TSL.positionLocal;
 
     // Transform to world space
@@ -183,29 +269,29 @@ export async function createTSLTerrainMaterial(
     // For normal vertices, use computed terrain normal
     const isSkirt = pos.y.lessThan(-0.5);
     return TSL.select(isSkirt, TSL.normalLocal, terrainNormal);
-  })();
+  })());
+  // Materials expect the normal as seen from the camera. The terrain mesh is
+  // never rotated, so only the camera's own rotation has to be applied.
+  const toView = (normal: any) => TSL.cameraViewMatrix.transformDirection(normal);
 
   // Create MeshStandardNodeMaterial with displacement
   const material = new MeshStandardNodeMaterial();
   material.positionNode = positionNode;
-  material.normalNode = normalNode;
+  material.normalNode = toView(worldNormal);
   material.roughness = 0.9;
   material.metalness = 0.0;
   material.side = THREE.DoubleSide;
 
-  // Apply color texture if provided
-  let colorTextureNode: any = null;
-  if (config.colorTexture) {
-    colorTextureNode = TSL.texture(config.colorTexture);
-    material.colorNode = colorTextureNode;
-  }
-
   // Method to update color texture after material creation
-  const setColorTexture = (texture: THREE.Texture | null) => {
-    colorTextureNode = texture ? TSL.texture(texture) : null;
-    material.colorNode = colorTextureNode;
+  const setColorTexture = (texture: THREE.Texture | null, roads: RoadFieldTexture | null = null) => {
+    const ground = texture ? createGroundNodes(TSL, texture, roads) : null;
+    material.colorNode = ground?.color ?? null;
+    material.roughnessNode = ground?.roughness ?? null;
+    material.emissiveNode = ground?.emissive ?? null;
+    material.normalNode = toView(ground ? worldNormal.add(ground.ripple) : worldNormal);
     material.needsUpdate = true;
   };
+  if (config.colorTexture) setColorTexture(config.colorTexture, config.roads);
 
   return {
     material,
