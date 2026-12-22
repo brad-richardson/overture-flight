@@ -581,7 +581,7 @@ async function updateTiles(
     EXPANDED_TERRAIN.ENABLED
     && GROUND_TEXTURE.ENABLED
     && GRAPHICS_PRESETS[settings.graphicsQuality].expandedTerrain
-    && currentFps >= EXPANDED_TERRAIN_MIN_FPS
+    && resolutionScaler.keepsUp(currentFps, EXPANDED_TERRAIN_MIN_FPS)
   ) {
     // Get expanded tiles (outer ring excluding core)
     const expandedTilesToLoad = getExpandedTilesToLoad(lng, lat, coreTileKeys, heading);
