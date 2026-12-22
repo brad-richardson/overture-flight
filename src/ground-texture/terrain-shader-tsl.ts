@@ -65,6 +65,8 @@ async function loadWebGPU(): Promise<WebGPUModule> {
  * Configuration for TSL terrain material
  */
 export interface TSLTerrainConfig {
+  /** The mesh to put the material on */
+  mesh: THREE.Mesh;
   /** Elevation data texture (Float32 or HalfFloat, single channel) */
   elevationTexture: THREE.DataTexture;
   /** Vertical exaggeration factor */
@@ -82,13 +84,31 @@ export interface TSLTerrainConfig {
   roads?: RoadFieldTexture | null;
 }
 
-/**
- * Result of creating a TSL terrain material
- */
-export interface TSLTerrainMaterialResult {
-  material: THREE.Material;
-  /** Method to update the color texture after material creation */
-  setColorTexture: (texture: THREE.Texture | null, roads?: RoadFieldTexture | null) => void;
+/** Method to change the color texture of a tile later on */
+export type SetColorTexture = (texture: THREE.Texture | null, roads?: RoadFieldTexture | null) => void;
+
+/** What differs between tiles. Everything else about the ground is the same shader. */
+interface TerrainTile {
+  elevationTexture: THREE.DataTexture;
+  verticalExaggeration: number;
+  tileCenter: THREE.Vector2;
+  tileDimensions: THREE.Vector2;
+  /** Size of an elevation texel in world units */
+  texelSize: number;
+  colorTexture: THREE.Texture | null;
+  /** Size of a pixel of the color texture, in texture coordinates */
+  colorPixel: THREE.Vector2;
+  roads: RoadFieldTexture | null;
+}
+
+const tiles = new WeakMap<THREE.Object3D, TerrainTile>();
+
+/** Make a node take its value from the tile that is being drawn. */
+function perTile(node: any, read: (tile: TerrainTile) => unknown): any {
+  return node.onObjectUpdate(({ object }: { object: THREE.Object3D }) => {
+    const tile = tiles.get(object);
+    return tile && read(tile);
+  });
 }
 
 /**
@@ -97,8 +117,7 @@ export interface TSLTerrainMaterialResult {
  */
 function createGroundNodes(
   TSL: TSLModule,
-  colorTexture: THREE.Texture,
-  roads: RoadFieldTexture | null
+  { colorTexture, colorPixel, roads }: TerrainTile
 ): { color: any; roughness: any; ripple: any; emissive: any } {
   const position = TSL.positionWorld.xz;
   const detail = getDetailTexture();
@@ -107,9 +126,9 @@ function createGroundNodes(
   const grain = TSL.texture(detail, position.div(G.GRAIN_PERIOD));
 
   // Wander off the texture grid a little, so soft edges look natural.
-  const image = colorTexture.image as { width: number; height: number };
-  const wander = fine.zw.add(grain.zw).sub(1).mul(TSL.vec2(1 / image.width, 1 / image.height)).mul(G.EDGE_WANDER * 2);
-  let ground = TSL.texture(colorTexture, TSL.uv().add(wander)).rgb;
+  const pixel = perTile(TSL.uniform(colorPixel), tile => tile.colorPixel);
+  const wander = fine.zw.add(grain.zw).sub(1).mul(pixel).mul(G.EDGE_WANDER * 2);
+  let ground = perTile(TSL.texture(colorTexture, TSL.uv().add(wander)), tile => tile.colorTexture).rgb;
 
   // Tell the kind of ground from its color.
   let water = TSL.smoothstep(G.WATER_FROM, G.WATER_TO, ground.b.sub(ground.r));
@@ -123,8 +142,8 @@ function createGroundNodes(
     TSL.mix(mottle, canopy, trees), patches.mul(G.WATER_DETAIL).add(1), water));
 
   if (roads) {
-    const road = TSL.texture(roads.texture, TSL.uv());
-    const meters = TSL.uniform(roads.metersPerPixel);
+    const road = perTile(TSL.texture(roads.texture, TSL.uv()), tile => tile.roads?.texture);
+    const meters = perTile(TSL.uniform(roads.metersPerPixel), tile => tile.roads?.metersPerPixel);
     const inside = road.r.mul(ROAD_FIELD_SPAN);
     const edge = inside.sub(ROAD_FIELD_OUTSIDE).mul(meters);
     const pixelMeters = TSL.length(TSL.vec2(
@@ -165,35 +184,73 @@ function createGroundNodes(
   };
 }
 
+// Making the shader takes tens of milliseconds on a phone, so tiles share it.
+// One for bare ground, one with a color texture and one with roads as well.
+const sharedMaterials = new Map<string, THREE.Material>();
+
+function getSharedMaterial(tile: TerrainTile): THREE.Material {
+  const kind = !tile.colorTexture ? 'bare' : tile.roads ? 'roads' : 'color';
+  let material = sharedMaterials.get(kind);
+  if (!material) {
+    material = createMaterial(tile);
+    sharedMaterials.set(kind, material);
+  }
+  return material;
+}
+
 /**
- * Create a WebGPU-compatible terrain material with elevation displacement
+ * Give a mesh a WebGPU-compatible terrain material with elevation displacement.
+ * The material is shared, so remove a tile with `mesh.dispose()`.
+ */
+export async function applyTSLTerrainMaterial(config: TSLTerrainConfig): Promise<SetColorTexture> {
+  // Load both modules - TSL for node functions, WebGPU for material classes
+  await Promise.all([loadTSL(), loadWebGPU()]);
+
+  const { mesh, tileDimensions } = config;
+  const tile: TerrainTile = {
+    elevationTexture: config.elevationTexture,
+    verticalExaggeration: config.verticalExaggeration,
+    tileCenter: new THREE.Vector2(config.tileCenter.x, config.tileCenter.z),
+    tileDimensions: new THREE.Vector2(tileDimensions.width, tileDimensions.height),
+    texelSize: Math.max(tileDimensions.width, tileDimensions.height) / 256.0,
+    colorTexture: null,
+    colorPixel: new THREE.Vector2(),
+    roads: null,
+  };
+  tiles.set(mesh, tile);
+
+  const setColorTexture: SetColorTexture = (texture, roads = null) => {
+    tile.colorTexture = texture;
+    tile.roads = texture && roads;
+    if (texture) {
+      const image = texture.image as { width: number; height: number };
+      tile.colorPixel.set(1 / image.width, 1 / image.height);
+    }
+    mesh.material = getSharedMaterial(tile);
+  };
+  setColorTexture(config.colorTexture ?? null, config.roads);
+  return setColorTexture;
+}
+
+/**
+ * Create the material for tiles like this one
  *
  * Uses MeshStandardNodeMaterial for full PBR support including:
  * - Vertex position displacement based on elevation texture
  * - Terrain normals computed from elevation gradient
  * - Standard material properties (roughness, metalness, shadows)
  */
-export async function createTSLTerrainMaterial(
-  config: TSLTerrainConfig
-): Promise<TSLTerrainMaterialResult> {
-  // Load both modules - TSL for node functions, WebGPU for material classes
-  const TSL = await loadTSL();
-  const { MeshStandardNodeMaterial } = await loadWebGPU();
+function createMaterial(tile: TerrainTile): THREE.Material {
+  const TSL = getTSLModule();
+  const { MeshStandardNodeMaterial } = webgpuModule!;
 
   // Create uniform nodes for elevation sampling
-  const elevationMapUniform = TSL.texture(config.elevationTexture);
-  const vertExaggerationUniform = TSL.uniform(config.verticalExaggeration);
-  const tileCenterUniform = TSL.uniform(
-    new THREE.Vector2(config.tileCenter.x, config.tileCenter.z)
-  );
-  const tileDimensionsUniform = TSL.uniform(
-    new THREE.Vector2(config.tileDimensions.width, config.tileDimensions.height)
-  );
-
-  // Calculate texel size for normal computation (1 texel in world units)
-  const texelSizeUniform = TSL.uniform(
-    Math.max(config.tileDimensions.width, config.tileDimensions.height) / 256.0
-  );
+  const elevationMapUniform = perTile(TSL.texture(tile.elevationTexture), t => t.elevationTexture);
+  const vertExaggerationUniform = perTile(TSL.uniform(tile.verticalExaggeration), t => t.verticalExaggeration);
+  const tileCenterUniform = perTile(TSL.uniform(tile.tileCenter), t => t.tileCenter);
+  const tileDimensionsUniform = perTile(TSL.uniform(tile.tileDimensions), t => t.tileDimensions);
+  // For normal computation
+  const texelSizeUniform = perTile(TSL.uniform(tile.texelSize), t => t.texelSize);
 
   // Helper function: Convert world position to normalized tile UV coordinates
   const worldToTileUV = TSL.Fn(([worldPos2]: [any]) => {
@@ -275,28 +332,17 @@ export async function createTSLTerrainMaterial(
   const toView = (normal: any) => TSL.cameraViewMatrix.transformDirection(normal);
 
   // Create MeshStandardNodeMaterial with displacement
+  const ground = tile.colorTexture ? createGroundNodes(TSL, tile) : null;
   const material = new MeshStandardNodeMaterial();
   material.positionNode = positionNode;
-  material.normalNode = toView(worldNormal);
+  material.colorNode = ground?.color ?? null;
+  material.roughnessNode = ground?.roughness ?? null;
+  material.emissiveNode = ground?.emissive ?? null;
+  material.normalNode = toView(ground ? worldNormal.add(ground.ripple) : worldNormal);
   material.roughness = 0.9;
   material.metalness = 0.0;
   material.side = THREE.DoubleSide;
-
-  // Method to update color texture after material creation
-  const setColorTexture = (texture: THREE.Texture | null, roads: RoadFieldTexture | null = null) => {
-    const ground = texture ? createGroundNodes(TSL, texture, roads) : null;
-    material.colorNode = ground?.color ?? null;
-    material.roughnessNode = ground?.roughness ?? null;
-    material.emissiveNode = ground?.emissive ?? null;
-    material.normalNode = toView(ground ? worldNormal.add(ground.ripple) : worldNormal);
-    material.needsUpdate = true;
-  };
-  if (config.colorTexture) setColorTexture(config.colorTexture, config.roads);
-
-  return {
-    material,
-    setColorTexture,
-  };
+  return material;
 }
 
 /**
