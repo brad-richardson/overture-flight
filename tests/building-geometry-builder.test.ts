@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildBuildingGeometry } from '../src/workers/building-geometry-builder.js';
+import * as THREE from 'three';
+import { buildBuildingGeometry, getBuildingTransferables } from '../src/workers/building-geometry-builder.js';
 import type {
   BuildingFeatureInput,
   CreateBuildingGeometryPayload,
@@ -32,7 +33,7 @@ function building(
   return { type: 'Polygon', layer, coordinates, properties };
 }
 
-function build(features: BuildingFeatureInput[], defaultHeight = 10) {
+function build(features: BuildingFeatureInput[], defaultHeight = 10, options: Partial<CreateBuildingGeometryPayload> = {}) {
   const payload: CreateBuildingGeometryPayload = {
     features,
     origin: ORIGIN,
@@ -42,6 +43,7 @@ function build(features: BuildingFeatureInput[], defaultHeight = 10) {
     lodLevel: 0, // LOD_HIGH
     defaultHeight,
     verticalExaggeration: 1,
+    ...options,
   };
   return buildBuildingGeometry(payload);
 }
@@ -214,5 +216,40 @@ describe('buildBuildingGeometry — roofs and facades', () => {
       return brightest;
     };
     expect(topWallColor(part)).toEqual(topWallColor(own));
+  });
+});
+
+describe('buildBuildingGeometry — what the main thread gets', () => {
+  const town = [
+    building('building', { id: 'a', height: 30 }, square()),
+    building('building', { id: 'b', height: 80 }, square(ORIGIN.lng + 0.004, ORIGIN.lat, 0.0005)),
+  ];
+
+  it('measures the shape like three does', async () => {
+    const { geometry } = await build(town);
+    const expected = new THREE.BufferGeometry();
+    expected.setAttribute('position', new THREE.BufferAttribute(geometry!.positions, 3));
+    expected.computeBoundingBox();
+    expected.computeBoundingSphere();
+    const { min, max, center, radius } = geometry!.bounds;
+    expect(radius).toBeGreaterThan(100);
+    expect(radius).toBe(expected.boundingSphere!.radius);
+    expect(center).toEqual(expected.boundingSphere!.center.toArray());
+    expect(min).toEqual(expected.boundingBox!.min.toArray());
+    expect(max).toEqual(expected.boundingBox!.max.toArray());
+  });
+
+  it('hands over every array without a copy', async () => {
+    const result = await build(town);
+    const arrays = [result.geometry!, result.colliders!]
+      .flatMap(part => Object.values(part)).filter(value => ArrayBuffer.isView(value));
+    expect(arrays).toHaveLength(11);
+    expect(new Set(getBuildingTransferables(result))).toEqual(new Set(arrays.map(array => array.buffer)));
+  });
+
+  it('leaves out collision outlines when they are not wanted', async () => {
+    const result = await build(town, 10, { skipColliders: true });
+    expect(result.geometry).not.toBeNull();
+    expect(result.colliders).toBeNull();
   });
 });

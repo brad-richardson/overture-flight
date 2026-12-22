@@ -7,11 +7,11 @@ import { getOrigin } from './scene.js';
 import { getFetchSemaphore, TilePriority } from './semaphore.js';
 import { recordFetchTiming, mark, measure } from './profiling/tile-profiler.js';
 import { getMVTWorkerPool, compactFeatureToFeature } from './workers/index.js';
-import {
-  clampMercatorLatitude,
-  normalizeLongitude,
-  shortestLongitudeDelta,
-} from './geo.js';
+import { buildingFeatureBelongsToTile } from './workers/building-tile.js';
+import type { BuildingTileSource } from './workers/types.js';
+import { lngLatToTile, shortestLongitudeDelta } from './geo.js';
+
+export { lngLatToTile };
 
 // Types
 export interface TileBounds {
@@ -104,42 +104,6 @@ interface InFlightRequest {
   priority: TilePriority;
 }
 const inFlightRequests = new Map<string, InFlightRequest>();
-const buildingParentFeatureCache = new Map<string, ParsedFeature[]>();
-const BUILDING_PARENT_CACHE_SIZE = 12;
-
-function getCachedBuildingParent(key: string): ParsedFeature[] | null {
-  const cached = buildingParentFeatureCache.get(key);
-  if (!cached) return null;
-  buildingParentFeatureCache.delete(key);
-  buildingParentFeatureCache.set(key, cached);
-  return cached;
-}
-
-function cacheBuildingParent(key: string, features: ParsedFeature[]): void {
-  buildingParentFeatureCache.set(key, features);
-  while (buildingParentFeatureCache.size > BUILDING_PARENT_CACHE_SIZE) {
-    const oldestKey = buildingParentFeatureCache.keys().next().value as string | undefined;
-    if (!oldestKey) break;
-    buildingParentFeatureCache.delete(oldestKey);
-  }
-}
-
-/** Assign a parent-source feature to exactly one requested child tile. */
-export function buildingFeatureBelongsToTile(
-  feature: ParsedFeature,
-  tileX: number,
-  tileY: number,
-  zoom: number
-): boolean {
-  const representative = feature.type === 'Polygon'
-    ? (feature.coordinates as number[][][])[0]?.[0]
-    : feature.type === 'MultiPolygon'
-      ? (feature.coordinates as number[][][][])[0]?.[0]?.[0]
-      : undefined;
-  if (!representative) return false;
-  const [ownerX, ownerY] = lngLatToTile(representative[0], representative[1], zoom);
-  return ownerX === tileX && ownerY === tileY;
-}
 
 // Tile loading settings (aggressive performance tuning)
 // Simulation detail zoom; each PMTiles source is capped independently from its header.
@@ -283,23 +247,6 @@ export function mapTileToSourceZoom(
 }
 
 /**
- * Convert lng/lat to tile coordinates
- */
-export function lngLatToTile(lng: number, lat: number, zoom: number): [number, number] {
-  const n = Math.pow(2, zoom);
-  const normalizedLng = normalizeLongitude(lng);
-  const rawX = Math.floor((normalizedLng + 180) / 360 * n);
-  const x = ((rawX % n) + n) % n;
-  // Web Mercator is finite only within this latitude range. Clamping keeps
-  // callers at the poles from producing infinite/out-of-world tile rows.
-  const mercatorLat = clampMercatorLatitude(lat);
-  const latRad = mercatorLat * Math.PI / 180;
-  const rawY = Math.floor((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2 * n);
-  const y = Math.max(0, Math.min(n - 1, rawY));
-  return [x, y];
-}
-
-/**
  * Convert tile coordinates to lng/lat bounds
  */
 export function tileToBounds(x: number, y: number, zoom: number): TileBounds {
@@ -385,7 +332,8 @@ export function parseMVT(
 
 /**
  * Parse MVT data asynchronously using web worker (if enabled)
- * Falls back to synchronous parsing on main thread if workers disabled
+ * Falls back to synchronous parsing on main thread if workers disabled.
+ * Rejects when the tile can't be read, so that it doesn't look like an empty one.
  *
  * @param data - MVT tile ArrayBuffer (NOTE: this buffer is transferred to worker and becomes unusable)
  * @param tileX - Tile X coordinate
@@ -429,18 +377,16 @@ export async function parseMVTAsync(
 
     return features;
   } catch (error) {
-    // Fall back to synchronous parsing if worker fails
-    console.warn(`MVT worker parsing failed for ${tileKey}, falling back to main thread:`, error);
-    // Note: data may be transferred and unusable, so we can't fall back
-    // Return empty array to prevent errors
-    return [];
+    // The data may have gone to the worker, so there is nothing left to parse here.
+    throw new Error(`Could not parse tile ${tileKey}`, { cause: error });
   }
 }
 
 /**
  * Get tile data from PMTiles source with retry logic
  * Uses priority-based fetch queue to prevent request flooding
- * Returns ArrayBuffer and optionally records network timing for profiling
+ * Returns ArrayBuffer and optionally records network timing for profiling.
+ * Null means the source has nothing there. Rejects when the download failed.
  */
 async function getTileData(
   pmtiles: PMTiles | null,
@@ -487,7 +433,7 @@ async function getTileData(
       if (Math.random() < 0.1) {
         console.warn(`PMTiles tile ${z}/${x}/${y} failed after retries:`, (e as Error).message);
       }
-      return null;
+      throw e;
     }
   };
 
@@ -497,56 +443,65 @@ async function getTileData(
   return fetchFn();
 }
 
+const buildingDownloads = new Map<string, { promise: Promise<ArrayBuffer | null>; priority: TilePriority }>();
+
+/** Like loadBuildingTileSource, but rejects when the download failed. */
+async function downloadBuildingTile(
+  x: number,
+  y: number,
+  zoom: number,
+  priority: TilePriority
+): Promise<BuildingTileSource | null> {
+  if (!buildingsPMTiles || buildingsMaxZoom === null) return null;
+
+  const tile = mapTileToSourceZoom(x, y, zoom, buildingsMaxZoom);
+  const key = `${tile.z}/${tile.x}/${tile.y}`;
+  let download = buildingDownloads.get(key);
+  // A core tile must not wait behind a low-priority request for the same data.
+  if (!download || download.priority > priority) {
+    download = { promise: getTileData(buildingsPMTiles, tile.z, tile.x, tile.y, priority), priority };
+    buildingDownloads.set(key, download);
+  }
+
+  try {
+    const data = await download.promise;
+    return data && { ...tile, data };
+  } finally {
+    if (buildingDownloads.get(key) === download) buildingDownloads.delete(key);
+  }
+}
+
 /**
- * Load building features for a tile
- * Loads both 'building' and 'building_part' layers from the PMTiles
+ * Download the source tile that holds a tile's buildings, without reading it.
+ * Several callers can get the same data, so it must not be transferred away.
+ * Null when there is nothing there, or when the download failed.
+ */
+export async function loadBuildingTileSource(
+  x: number,
+  y: number,
+  zoom: number = TILE_ZOOM,
+  priority: TilePriority = TilePriority.BUILDINGS
+): Promise<BuildingTileSource | null> {
+  return downloadBuildingTile(x, y, zoom, priority).catch(() => null);
+}
+
+/**
+ * Load building features for a tile, to look up what was clicked.
+ * Loads both 'building' and 'building_part' layers from the PMTiles.
+ * Rejects when the tile can't be downloaded or read.
+ * @param downloaded - The tile's data, if the caller still has it
  */
 export async function loadBuildingTile(
   x: number,
   y: number,
   zoom: number = TILE_ZOOM,
-  priority: TilePriority = TilePriority.BUILDINGS
+  downloaded?: BuildingTileSource
 ): Promise<ParsedFeature[]> {
-  if (!buildingsPMTiles || buildingsMaxZoom === null) return [];
-
-  const sourceTile = mapTileToSourceZoom(x, y, zoom, buildingsMaxZoom);
-  const sourceKey = `buildings:${sourceTile.z}/${sourceTile.x}/${sourceTile.y}:__ALL__`;
-
-  let features = sourceTile.z < zoom ? getCachedBuildingParent(sourceKey) : null;
-  if (!features) {
-    const existing = inFlightRequests.get(sourceKey);
-    // A core tile must not wait behind a low-priority request for the same data.
-    if (existing && existing.priority <= priority) {
-      features = await existing.promise;
-    } else {
-      const loadPromise = (async (): Promise<ParsedFeature[]> => {
-        const data = await getTileData(
-          buildingsPMTiles,
-          sourceTile.z,
-          sourceTile.x,
-          sourceTile.y,
-          priority
-        );
-        if (!data) return [];
-        return parseMVTAsync(data, sourceTile.x, sourceTile.y, sourceTile.z, null);
-      })();
-
-      inFlightRequests.set(sourceKey, { promise: loadPromise, priority });
-      try {
-        features = await loadPromise;
-      } finally {
-        if (inFlightRequests.get(sourceKey)?.promise === loadPromise) {
-          inFlightRequests.delete(sourceKey);
-        }
-      }
-    }
-
-    if (sourceTile.z < zoom) {
-      cacheBuildingParent(sourceKey, features);
-    }
-  }
-
-  return sourceTile.z < zoom
+  const source = downloaded ?? await downloadBuildingTile(x, y, zoom, TilePriority.BUILDINGS);
+  if (!source) return [];
+  // Parsing takes the buffer away, and a tile being built may still need it.
+  const features = await parseMVTAsync(source.data.slice(0), source.x, source.y, source.z, null);
+  return source.z < zoom
     ? features.filter(feature => buildingFeatureBelongsToTile(feature, x, y, zoom))
     : features;
 }
@@ -611,13 +566,14 @@ export async function loadBaseTile(
 
   // Store in deduplication cache and clean up when done
   inFlightRequests.set(dedupeKey, { promise: loadPromise, priority });
-  loadPromise.finally(() => {
+  const forget = (): void => {
     // Only delete if this is still our request (higher priority may have replaced it)
     const current = inFlightRequests.get(dedupeKey);
     if (current?.promise === loadPromise) {
       inFlightRequests.delete(dedupeKey);
     }
-  });
+  };
+  loadPromise.then(forget, forget);
 
   return loadPromise;
 }
@@ -669,7 +625,7 @@ export async function loadWaterPolygonsFromLowerZooms(
       features = waterPolygonCache.get(cacheKey)!;
     } else {
       // Fetch and cache
-      const data = await getTileData(basePMTiles, lowerZoom, lowerX, lowerY, priority);
+      const data = await getTileData(basePMTiles, lowerZoom, lowerX, lowerY, priority).catch(() => null);
       if (!data) continue;
 
       const allFeatures = await parseMVTAsync(data, lowerX, lowerY, lowerZoom, 'water');
@@ -791,13 +747,14 @@ export async function loadTransportationTile(
 
   // Store in deduplication cache and clean up when done
   inFlightRequests.set(dedupeKey, { promise: loadPromise, priority });
-  loadPromise.finally(() => {
+  const forget = (): void => {
     // Only delete if this is still our request (higher priority may have replaced it)
     const current = inFlightRequests.get(dedupeKey);
     if (current?.promise === loadPromise) {
       inFlightRequests.delete(dedupeKey);
     }
-  });
+  };
+  loadPromise.then(forget, forget);
 
   return loadPromise;
 }

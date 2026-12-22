@@ -4,6 +4,7 @@ import * as THREE from 'three';
 vi.mock('../src/scene.js', () => ({}));
 vi.mock('../src/tile-manager.js', () => ({}));
 
+import { packColliders } from '../src/building-colliders.js';
 import { clearBuildingColliders, registerBuildingColliders } from '../src/collision.js';
 import { findClickedPoint } from '../src/feature-picker.js';
 
@@ -12,9 +13,9 @@ const square = (x: number, z: number, size: number): number[] => [
 ];
 
 function addBuilding(tile: string, x: number, z: number, size: number, height: number, holes: number[][] = []): void {
-  registerBuildingColliders(tile, [{
+  registerBuildingColliders(tile, packColliders([{
     minX: x, maxX: x + size, minY: 0, maxY: height, minZ: z, maxZ: z + size, outerRing: square(x, z, size), holes,
-  }]);
+  }]));
 }
 
 function click(from: [number, number, number], to: [number, number, number], scene = new THREE.Scene()): number[] | null {

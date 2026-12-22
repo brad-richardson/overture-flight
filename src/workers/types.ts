@@ -3,6 +3,7 @@
  */
 
 import type { RoadMeshData } from './road-mesh.js';
+import type { PackedColliders } from '../building-colliders.js';
 
 /**
  * Geographic bounds of a tile
@@ -259,6 +260,25 @@ export interface CreateBuildingGeometryPayload {
   verticalExaggeration: number;
   /** Rooftop units, shop fronts and pitched roofs on tiny houses. Off on phones. */
   fullDetail?: boolean;
+  /** Leave out the collision outlines, for buildings too far away to hit. */
+  skipColliders?: boolean;
+}
+
+/** A downloaded building tile. Covers more than the wanted tile where the source stops at a lower zoom. */
+export interface BuildingTileSource {
+  x: number;
+  y: number;
+  z: number;
+  data: ArrayBuffer;
+}
+
+/** What the building worker needs to turn a downloaded tile into geometry. */
+export interface BuildBuildingTilePayload extends Omit<CreateBuildingGeometryPayload, 'features'> {
+  source: BuildingTileSource;
+  /** Keep only what is tall or large enough to see from a few kilometers away. */
+  skylineOnly?: boolean;
+  /** The 3D bridges bring their own masonry. */
+  omitBridgeMasonry?: boolean;
 }
 
 export interface BuildingGeometryBuffers {
@@ -269,12 +289,22 @@ export interface BuildingGeometryBuffers {
   colors: Uint8Array;
   indices: Uint32Array;
   uvs?: Float32Array;
+  bounds: ShapeBounds;
+}
+
+/** The smallest box around a shape, and a sphere around that box's center. */
+export interface ShapeBounds {
+  min: [number, number, number];
+  max: [number, number, number];
+  center: [number, number, number];
+  radius: number;
 }
 
 /**
  * Collision prism for one rendered building polygon, in scene coordinates.
  * Rings are flattened x/z pairs. The AABB is used by the broad phase while
- * the rings provide the footprint-aware narrow phase.
+ * the rings provide the footprint-aware narrow phase. Only the worker holds
+ * these; it sends them on as `PackedColliders`.
  */
 export interface BuildingColliderBounds {
   minX: number;
@@ -293,8 +323,8 @@ export interface BuildingColliderBounds {
 export interface CreateBuildingGeometryResult {
   /** Merged building geometry buffers */
   geometry: BuildingGeometryBuffers | null;
-  /** Per-building bounds generated from the same vertices as the rendered geometry. */
-  colliders: BuildingColliderBounds[];
+  /** Generated from the same outlines as the rendered geometry. Null when there are none, or not asked for. */
+  colliders: PackedColliders | null;
   /** Statistics */
   stats: {
     buildingsProcessed: number;
@@ -371,7 +401,7 @@ export interface ProcessTreesResult {
  */
 export type WorkerRequest =
   | { type: 'CREATE_BASE_GEOMETRY'; id: string; payload: CreateBaseGeometryPayload }
-  | { type: 'CREATE_BUILDING_GEOMETRY'; id: string; payload: CreateBuildingGeometryPayload }
+  | { type: 'CREATE_BUILDING_GEOMETRY'; id: string; payload: BuildBuildingTilePayload }
   | { type: 'PARSE_MVT'; id: string; payload: ParseMVTPayload }
   | { type: 'DECODE_ELEVATION'; id: string; payload: DecodeElevationPayload }
   | { type: 'PROCESS_TREES'; id: string; payload: ProcessTreesPayload }

@@ -8,7 +8,7 @@ import type {
   WorkerResponse,
   RenderedGround,
   CreateBaseGeometryPayload,
-  CreateBuildingGeometryPayload,
+  BuildBuildingTilePayload,
   ParseMVTPayload,
   DecodeElevationPayload,
   ProcessTreesPayload,
@@ -18,7 +18,6 @@ import type {
   BaseGeometryResult,
   ParseMVTResult,
   DecodeElevationResult,
-  BuildingFeatureInput,
   CreateBuildingGeometryResult,
   ProcessTreesResult,
   LandcoverTreeConfig,
@@ -1440,46 +1439,20 @@ export class BuildingGeometryWorkerPool {
   }
 
   /**
-   * Create building geometry using a worker
+   * Read a downloaded tile and create its building geometry in a worker
    */
-  async createBuildingGeometry(
-    features: BuildingFeatureInput[],
-    origin: SceneOrigin,
-    tileX: number,
-    tileY: number,
-    tileZ: number,
-    lodLevel: number,
-    defaultHeight: number,
-    elevationConfig: ElevationConfig | undefined,
-    verticalExaggeration: number,
-    fullDetail: boolean = false
-  ): Promise<CreateBuildingGeometryResult> {
+  async createBuildingGeometry(payload: BuildBuildingTilePayload): Promise<CreateBuildingGeometryResult> {
     await this.initialize();
 
     if (!this.isSupported) {
       throw new Error('Building geometry worker pool not supported');
     }
 
-    const payload: CreateBuildingGeometryPayload = {
-      features,
-      origin,
-      tileX,
-      tileY,
-      tileZ,
-      lodLevel,
-      defaultHeight,
-      elevationConfig,
-      verticalExaggeration,
-      fullDetail,
-    };
-
-    const request: WorkerRequest = {
+    return this.sendRequest<CreateBuildingGeometryResult>({
       type: 'CREATE_BUILDING_GEOMETRY',
       id: crypto.randomUUID(),
       payload,
-    };
-
-    return this.sendRequest<CreateBuildingGeometryResult>(request);
+    });
   }
 
   /**
