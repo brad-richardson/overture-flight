@@ -6,7 +6,6 @@ interface ImportMetaEnv {
   readonly VITE_BASE_PMTILES_URL?: string;
   readonly VITE_TRANSPORTATION_PMTILES_URL?: string;
   readonly VITE_DIVISIONS_PMTILES_URL?: string;
-  readonly VITE_PARTYKIT_HOST?: string;
   readonly VITE_BASE_PATH?: string;
   readonly VITE_WORKER_BUDGET?: string;
   readonly BASE_URL: string;

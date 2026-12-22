@@ -5,16 +5,6 @@ export const IS_MOBILE = typeof navigator !== 'undefined' &&
 // For development, using a free OSM-based style
 export const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
-// PartyKit configuration
-// Set VITE_PARTYKIT_HOST environment variable for production deployment
-export const PARTYKIT_HOST: string | null = import.meta.env.VITE_PARTYKIT_HOST
-  || (import.meta.env.DEV ? 'localhost:1999' : null);
-
-// Validate PartyKit host is configured in production
-if (!PARTYKIT_HOST && !import.meta.env.DEV) {
-  console.error('VITE_PARTYKIT_HOST environment variable must be set for production builds');
-}
-
 // Flight physics constants
 export interface FlightConfig {
   MIN_SPEED: number;
@@ -61,19 +51,6 @@ export const CAMERA: CameraConfig = {
   ORBIT_SENSITIVITY: 0.5,
 };
 
-// Network constants
-// The client sends at 20Hz. Server-side limits retain modest headroom above
-// this cadence for control messages and network jitter.
-export interface NetworkConfig {
-  UPDATE_RATE: number;
-  INTERPOLATION_SPEED: number;
-}
-
-export const NETWORK: NetworkConfig = {
-  UPDATE_RATE: 50,         // ms between position updates (20Hz)
-  INTERPOLATION_SPEED: 10, // interpolation speed factor (higher = faster)
-};
-
 // Location definition
 export interface Location {
   lat: number;
@@ -94,18 +71,6 @@ export const LOCATIONS: Record<string, Location> = {
 };
 
 export const DEFAULT_LOCATION: Location = LOCATIONS.FLORENCE;
-
-// Player colors for multiplayer
-export const PLAYER_COLORS: string[] = [
-  '#ef4444', // red
-  '#f97316', // orange
-  '#eab308', // yellow
-  '#22c55e', // green
-  '#06b6d4', // cyan
-  '#3b82f6', // blue
-  '#8b5cf6', // purple
-  '#ec4899', // pink
-];
 
 // 3D model paths - use BASE_URL for GitHub Pages compatibility
 // Cessna 172 model by KOG_THORNS (https://skfb.ly/oYXVT) - CC BY 4.0

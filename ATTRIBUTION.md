@@ -128,7 +128,6 @@ This project uses the following open-source libraries:
 | [earcut](https://github.com/mapbox/earcut) | ISC | Polygon triangulation |
 | [Mapbox Vector Tile](https://github.com/mapbox/vector-tile-js) | BSD 3-Clause | Vector tile parsing |
 | [pbf](https://github.com/mapbox/pbf) | BSD 3-Clause | Protocol buffer parsing |
-| [PartyKit](https://partykit.io/) | MIT | Multiplayer WebSocket infrastructure |
 
 ## Geocoding
 

@@ -457,18 +457,6 @@ export function updatePlaneMesh(planeState: PlaneState, id: string, color: strin
 }
 
 /**
- * Remove a plane mesh
- */
-export function removePlaneMesh(id: string): void {
-  const mesh = planeMeshes.get(id);
-  if (mesh && scene) {
-    scene.remove(mesh);
-    planeMeshes.delete(id);
-    propellerMeshes.delete(id);
-  }
-}
-
-/**
  * Get the Three.js scene
  */
 export function getScene(): THREE.Scene | null {
