@@ -24,7 +24,7 @@ interface Box {
 }
 
 /** A building's outline as flattened x/z pairs, standing between two heights. */
-export interface BuildingPrism extends Box {
+interface BuildingPrism extends Box {
   outerRing: ArrayLike<number>;
   holes: readonly ArrayLike<number>[];
 }
