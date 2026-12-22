@@ -427,6 +427,7 @@ function pointToLineDistance(lng: number, lat: number, line: number[][]): number
 const LAYER_PRIORITY: Record<string, number> = {
   'building': 100,
   'transportation': 80,
+  'segment': 80,
   'water': 40,
   'land_use': 30,
   'land_cover': 20,
@@ -447,7 +448,7 @@ function getRelevantTileKeys(lng: number, lat: number): string[] {
   const [tileX, tileY] = lngLatToTile(lng, lat, zoom);
 
   const keys: string[] = [];
-  const prefixes = ['base', 'buildings'];
+  const prefixes = ['ground', 'base', 'buildings'];
 
   // Check clicked tile and immediate neighbors (handles tolerance at tile edges)
   for (const { x, y } of getWrappedTileNeighborhood(tileX, tileY, zoom, 1)) {
