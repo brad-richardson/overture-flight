@@ -151,10 +151,6 @@ export async function initScene(): Promise<{
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.shadowMap.enabled = true;
-  // PCFSoftShadowMap only supported in WebGL; WebGPU uses default shadow type
-  if (rendererType === 'webgl') {
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  }
 
   // Replace map container content with Three.js canvas
   const container = document.getElementById('map');
