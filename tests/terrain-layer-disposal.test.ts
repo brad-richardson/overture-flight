@@ -383,8 +383,8 @@ describe('3D roads of a core tile', () => {
     await createGroundForTile(70, 71, 14);
     await vi.waitFor(() => expect(priorities).toEqual([0, 1]));
 
-    await createExpandedGroundForTile(30, 31, 14);
-    const awaited = await createGroundForTile(30, 31, 14);
+    await createExpandedGroundForTile(80, 81, 14);
+    const awaited = await createGroundForTile(80, 81, 14);
     expect(roadsOf(awaited!)).toBeDefined();
     expect(priorities).toEqual([0, 1, 2, 0]);
   });
