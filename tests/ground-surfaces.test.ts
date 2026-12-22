@@ -5,6 +5,7 @@ import {
   getWaterLineWidth,
   isPaintedInfrastructure,
   varyColor,
+  selectPainted,
 } from '../src/workers/ground-surfaces.js';
 
 const channels = (color: number): [number, number, number] =>
@@ -71,5 +72,18 @@ describe('ground surfaces', () => {
     for (const name of ['parking', 'apron', 'pier']) {
       expect(blueness(getSurface('infrastructure', { class: name })!.color)).toBeLessThan(0.07);
     }
+  });
+});
+
+describe('selectPainted', () => {
+  const feature = (layer: string, subtype: string, type: string) =>
+    ({ layer, properties: { subtype, class: type } });
+  const deck = feature('infrastructure', 'bridge', 'bridge');
+  const support = feature('infrastructure', 'bridge', 'bridge_support');
+  const others = [feature('infrastructure', 'pier', 'pier'), feature('water', 'river', 'river')];
+
+  it('never paints bridge supports, and bridge outlines only without 3D bridges', () => {
+    expect(selectPainted([deck, support, ...others], false)).toEqual([deck, ...others]);
+    expect(selectPainted([deck, support, ...others], true)).toEqual(others);
   });
 });
