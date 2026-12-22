@@ -12,7 +12,7 @@ export {
 } from './ground-layer.js';
 
 export {
-  queueExpandedTile,
+  queueExpandedTiles,
   createExpandedGroundForTile,
   removeExpandedTile,
   removeExpandedGroundGroup,
@@ -20,7 +20,6 @@ export {
   demoteFromCore,
   getExpandedTilesToLoad,
   getExpandedTilesToUnload,
-  pruneExpandedQueue,
   hasExpandedTile,
   getActiveExpandedTileCount,
   getExpandedQueueLength,

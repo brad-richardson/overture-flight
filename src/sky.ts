@@ -14,7 +14,7 @@ type RendererType = 'webgpu' | 'webgl';
  *
  * Side effects on initialization:
  * - Sets scene.background to null (sky dome replaces solid color)
- * - Adds exponential fog to scene.fog
+ * - Adds fog to scene.fog, in exactly the sky's horizon color
  *
  * Supports both WebGL (GLSL shaders) and WebGPU (TSL nodes) renderers.
  */
@@ -28,8 +28,6 @@ export interface SkyConfig {
   turbidity: number;        // Atmospheric haziness 1-10 (affects horizon color)
   cloudDensity: number;     // Cloud coverage 0-1
   cloudAltitude: number;    // Base cloud layer altitude in meters
-  fogDensity: number;       // Atmospheric fog density
-  fogColor: number;         // Fog color (hex)
   rendererType: RendererType; // WebGL or WebGPU
 }
 
@@ -38,10 +36,26 @@ const DEFAULT_CONFIG: SkyConfig = {
   turbidity: 2,
   cloudDensity: 0.4,
   cloudAltitude: 5000,
-  fogDensity: 0.00006,
-  fogColor: 0x9dc4e8,
   rendererType: 'webgl'
 };
+
+// ============================================================================
+// Constants - Sky Colors
+// ============================================================================
+
+/**
+ * The fog and the sky below HAZE_BAND share one color, so distant ground melts
+ * into the sky instead of ending at a visible edge.
+ */
+const HORIZON_COLOR = new THREE.Color(0xc3d9ea);
+const ZENITH_COLOR = new THREE.Color(0x3f82cf);
+
+/** Height above the horizon (sine of the angle) where the sky starts to turn blue */
+const HAZE_BAND = 0.02;
+
+/** Haze range before the loaded area is known, in meters */
+const DEFAULT_HAZE_NEAR = 900;
+const DEFAULT_HAZE_FAR = 7500;
 
 // ============================================================================
 // Constants - Sky Geometry
@@ -79,42 +93,30 @@ const skyVertexShader = `
 const skyFragmentShader = `
   uniform vec3 sunPosition;
   uniform float turbidity;
+  uniform vec3 horizonColor;
+  uniform vec3 zenithColor;
+  uniform float hazeBand;
 
   varying vec3 vWorldPosition;
 
   void main() {
     // Get view direction (normalized position on sky dome)
-    vec3 direction = normalize(vWorldPosition);
+    vec3 direction = normalize(vWorldPosition - cameraPosition);
 
-    // Height factor: 0 at horizon, 1 at zenith
-    float height = max(0.0, direction.y);
+    // Height factor: 0 up to the haze band, 1 at zenith
+    float height = clamp((direction.y - hazeBand) / (1.0 - hazeBand), 0.0, 1.0);
 
-    // Sky colors - fixed daytime palette
-    vec3 zenithColor = vec3(0.25, 0.55, 0.95);   // Deep blue at top
-    vec3 horizonColor = vec3(0.65, 0.82, 0.95);  // Light blue-white at horizon
-
-    // Add slight warmth based on turbidity (haziness)
-    float hazeAmount = (turbidity - 1.0) / 9.0;  // 0-1 based on turbidity 1-10
-    horizonColor = mix(horizonColor, vec3(0.85, 0.85, 0.8), hazeAmount * 0.3);
-
-    // Smooth gradient from horizon to zenith
-    float gradientFactor = pow(height, 0.8);
+    // Ease from haze to blue with no visible line, slower in hazy air
+    float hazeAmount = (turbidity - 1.0) / 9.0;
+    float gradientFactor = 1.0 - exp(-pow(height * mix(4.0, 2.0, hazeAmount), 1.5));
     vec3 skyColor = mix(horizonColor, zenithColor, gradientFactor);
 
-    // Sun glow effect
-    vec3 sunDir = normalize(sunPosition);
-    float sunAngle = dot(direction, sunDir);
-
-    // Atmospheric glow around sun
-    float sunGlow = pow(max(0.0, sunAngle), 8.0) * 0.4;
-    vec3 glowColor = vec3(1.0, 0.95, 0.8);
-    skyColor += glowColor * sunGlow;
-
-    // Subtle golden tint near horizon in sun direction
-    float horizonSunGlow = pow(max(0.0, sunAngle), 2.0) * (1.0 - height) * 0.15;
-    skyColor += vec3(0.3, 0.2, 0.05) * horizonSunGlow;
+    // Glow around the sun, absent at the horizon so the haze stays one color
+    float sunAngle = max(0.0, dot(direction, normalize(sunPosition)));
+    skyColor += vec3(1.0, 0.9, 0.7) * pow(sunAngle, 12.0) * 0.35 * smoothstep(0.0, 0.3, height);
 
     gl_FragColor = vec4(skyColor, 1.0);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -329,41 +331,28 @@ async function createWebGPUSkyMaterial(
   const sunPosUniform = TSL.uniform(sunPosition);
   const turbidityUniform = TSL.uniform(turbidity);
 
-  // Get world position and normalize for sky direction
-  const worldPos = TSL.positionWorld;
-  const direction = TSL.normalize(worldPos);
+  // View direction from the camera, which the sky dome follows
+  const direction = TSL.normalize(TSL.positionWorld.sub(TSL.cameraPosition));
 
-  // Height factor: 0 at horizon, 1 at zenith
-  const height = TSL.max(0.0, direction.y);
+  // Height factor: 0 up to the haze band, 1 at zenith
+  const height = TSL.clamp(direction.y.sub(HAZE_BAND).div(1.0 - HAZE_BAND), 0.0, 1.0);
 
-  // Sky colors
-  const zenithColor = TSL.vec3(0.25, 0.55, 0.95);
-  const horizonColor = TSL.vec3(0.65, 0.82, 0.95);
-
-  // Add slight warmth based on turbidity
+  // Ease from haze to blue with no visible line, slower in hazy air
   const hazeAmount = turbidityUniform.sub(1.0).div(9.0);
-  const hazyHorizon = TSL.mix(horizonColor, TSL.vec3(0.85, 0.85, 0.8), hazeAmount.mul(0.3));
+  const steepness = TSL.mix(TSL.float(4.0), TSL.float(2.0), hazeAmount);
+  const gradientFactor = TSL.float(1.0).sub(TSL.exp(TSL.pow(height.mul(steepness), 1.5).negate()));
+  const skyColor = TSL.mix(TSL.color(HORIZON_COLOR), TSL.color(ZENITH_COLOR), gradientFactor);
 
-  // Smooth gradient
-  const gradientFactor = TSL.pow(height, 0.8);
-  const skyColor = TSL.mix(hazyHorizon, zenithColor, gradientFactor);
-
-  // Sun glow effect
-  const sunDir = TSL.normalize(sunPosUniform);
-  const sunAngle = TSL.dot(direction, sunDir);
-
-  // Atmospheric glow
-  const sunGlow = TSL.pow(TSL.max(0.0, sunAngle), 8.0).mul(0.4);
-  const glowColor = TSL.vec3(1.0, 0.95, 0.8);
-  const withGlow = skyColor.add(glowColor.mul(sunGlow));
-
-  // Golden tint near horizon in sun direction
-  const horizonSunGlow = TSL.pow(TSL.max(0.0, sunAngle), 2.0).mul(TSL.float(1.0).sub(height)).mul(0.15);
-  const finalColor = withGlow.add(TSL.vec3(0.3, 0.2, 0.05).mul(horizonSunGlow));
+  // Glow around the sun, absent at the horizon so the haze stays one color
+  const sunAngle = TSL.max(0.0, TSL.dot(direction, TSL.normalize(sunPosUniform)));
+  const finalColor = skyColor.add(
+    TSL.vec3(1.0, 0.9, 0.7).mul(TSL.pow(sunAngle, 12.0)).mul(0.35).mul(TSL.smoothstep(0.0, 0.3, height))
+  );
 
   // Create node material
   const material = new MeshBasicNodeMaterial();
   material.colorNode = finalColor;
+  material.fog = false;
   material.side = THREE.BackSide;
   material.depthWrite = false;
 
@@ -434,6 +423,7 @@ async function createWebGPUCloudMaterial(
   // Create node material
   const material = new MeshBasicNodeMaterial();
   material.colorNode = tintedColor;
+  material.fog = false;
   material.opacityNode = alpha;
   material.transparent = true;
   material.depthWrite = false;
@@ -497,7 +487,10 @@ export class SkySystem {
   private createSkyWebGL(): void {
     this.skyUniforms = {
       sunPosition: { value: this.config.sunPosition.clone() },
-      turbidity: { value: this.config.turbidity }
+      turbidity: { value: this.config.turbidity },
+      horizonColor: { value: HORIZON_COLOR.clone() },
+      zenithColor: { value: ZENITH_COLOR.clone() },
+      hazeBand: { value: HAZE_BAND }
     };
 
     const skyMaterial = new THREE.ShaderMaterial({
@@ -536,6 +529,7 @@ export class SkySystem {
     const sunGeometry = new THREE.SphereGeometry(SUN_DISK_RADIUS, 32, 32);
     const sunMaterial = new THREE.MeshBasicMaterial({
       color: 0xffffee,
+      fog: false,
       transparent: true,
       opacity: 0.9
     });
@@ -551,6 +545,7 @@ export class SkySystem {
     const glowGeometry = new THREE.SphereGeometry(SUN_INNER_GLOW_RADIUS, 32, 32);
     const glowMaterial = new THREE.MeshBasicMaterial({
       color: 0xffff88,
+      fog: false,
       transparent: true,
       opacity: 0.3,
       side: THREE.BackSide
@@ -562,6 +557,7 @@ export class SkySystem {
     const outerGlowGeometry = new THREE.SphereGeometry(SUN_OUTER_GLOW_RADIUS, 32, 32);
     const outerGlowMaterial = new THREE.MeshBasicMaterial({
       color: 0xffeeaa,
+      fog: false,
       transparent: true,
       opacity: 0.15,
       side: THREE.BackSide
@@ -630,7 +626,7 @@ export class SkySystem {
   }
 
   private setupFog(): void {
-    this.scene.fog = new THREE.FogExp2(this.config.fogColor, this.config.fogDensity);
+    this.scene.fog = new THREE.Fog(HORIZON_COLOR.getHex(), DEFAULT_HAZE_NEAR, DEFAULT_HAZE_FAR);
   }
 
   /**
@@ -730,12 +726,12 @@ export class SkySystem {
   }
 
   /**
-   * Set fog density
+   * Set where haze starts, and where it hides everything (meters)
    */
-  public setFogDensity(density: number): void {
-    this.config.fogDensity = density;
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.density = density;
+  public setHazeRange(near: number, far: number): void {
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = near;
+      this.scene.fog.far = far;
     }
   }
 
@@ -798,4 +794,11 @@ export function updateSky(deltaTime: number, cameraPosition?: THREE.Vector3): vo
   if (skySystemInstance) {
     skySystemInstance.update(deltaTime, cameraPosition);
   }
+}
+
+/**
+ * Set where haze starts, and where it hides everything (meters)
+ */
+export function setHazeRange(near: number, far: number): void {
+  skySystemInstance?.setHazeRange(near, far);
 }

@@ -504,7 +504,8 @@ async function getTileData(
 export async function loadBuildingTile(
   x: number,
   y: number,
-  zoom: number = TILE_ZOOM
+  zoom: number = TILE_ZOOM,
+  priority: TilePriority = TilePriority.BUILDINGS
 ): Promise<ParsedFeature[]> {
   if (!buildingsPMTiles || buildingsMaxZoom === null) return [];
 
@@ -514,7 +515,8 @@ export async function loadBuildingTile(
   let features = sourceTile.z < zoom ? getCachedBuildingParent(sourceKey) : null;
   if (!features) {
     const existing = inFlightRequests.get(sourceKey);
-    if (existing) {
+    // A core tile must not wait behind a low-priority request for the same data.
+    if (existing && existing.priority <= priority) {
       features = await existing.promise;
     } else {
       const loadPromise = (async (): Promise<ParsedFeature[]> => {
@@ -523,13 +525,13 @@ export async function loadBuildingTile(
           sourceTile.z,
           sourceTile.x,
           sourceTile.y,
-          TilePriority.BUILDINGS
+          priority
         );
         if (!data) return [];
         return parseMVTAsync(data, sourceTile.x, sourceTile.y, sourceTile.z, null);
       })();
 
-      inFlightRequests.set(sourceKey, { promise: loadPromise, priority: TilePriority.BUILDINGS });
+      inFlightRequests.set(sourceKey, { promise: loadPromise, priority });
       try {
         features = await loadPromise;
       } finally {
@@ -905,16 +907,22 @@ export function getTilesToLoad(
  *
  * The caller owns the loaded-tile collection. Keeping one authoritative
  * registry avoids the renderer and tile manager drifting out of sync.
+ *
+ * Tiles in `wanted` always stay. Tiles loaded ahead of the plane can lie beyond
+ * the retention radius, and would otherwise be loaded and dropped forever.
  */
 export function getTilesToUnload(
   lng: number,
   lat: number,
   loadedTileKeys: Iterable<string>,
-  maxDistance: number = 4
+  maxDistance: number = 4,
+  wanted?: ReadonlySet<string>
 ): string[] {
   const toUnload: string[] = [];
 
   for (const key of loadedTileKeys) {
+    if (wanted?.has(key)) continue;
+
     const [zStr, xStr, yStr] = key.split('/');
     const z = Number(zStr);
     const x = Number(xStr);

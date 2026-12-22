@@ -154,10 +154,49 @@ export const EXPANDED_TERRAIN: ExpandedTerrainConfig = {
   ENABLED: true,
   TILE_RADIUS: 4,
   CORE_RADIUS: 1,
-  MAX_CONCURRENT: 1,
+  MAX_CONCURRENT: IS_MOBILE ? 1 : 2,
   UNLOAD_DISTANCE: 5,
   CACHE_MAX_SIZE: IS_MOBILE ? 24 : 48,
   TEXTURE_SIZE: IS_MOBILE ? 256 : 512,
+};
+
+// Sunlight, sky light and shadows
+export interface SunlightConfig {
+  SUN_COLOR: number;
+  SUN_INTENSITY: number;
+  SKY_COLOR: number;              // Light from above
+  BOUNCE_COLOR: number;           // Light bounced up from the ground
+  SKY_INTENSITY: number;
+  SHADOW_MAP_SIZE: number;        // Shadow texture resolution in pixels
+  SHADOW_RADIUS: number;          // Half the width of the shadowed area in meters
+  SHADOW_LEAD: number;            // How far ahead of the plane that area is centred
+  SHADOW_REFRESH_DISTANCE: number; // Redraw shadows after moving this far
+}
+
+export const SUNLIGHT: SunlightConfig = {
+  SUN_COLOR: 0xfff0d8,
+  SUN_INTENSITY: 2.5,
+  SKY_COLOR: 0xd6e6ff,
+  BOUNCE_COLOR: 0x9a8f7c,
+  SKY_INTENSITY: 1.3,
+  SHADOW_MAP_SIZE: IS_MOBILE ? 1024 : 2048,
+  SHADOW_RADIUS: IS_MOBILE ? 900 : 1400,
+  SHADOW_LEAD: IS_MOBILE ? 600 : 1000,
+  SHADOW_REFRESH_DISTANCE: 120,
+};
+
+// Simplified buildings beyond the core tiles, so the skyline doesn't stop short.
+// Each tile is about 1 MB to download, so phones go without.
+export interface FarBuildingsConfig {
+  TILE_RADIUS: number;            // Radius in tiles; 0 turns them off
+  MIN_HEIGHT: number;             // Keep buildings at least this tall (meters)
+  MIN_AREA: number;               // ... or with at least this footprint (square meters)
+}
+
+export const FAR_BUILDINGS: FarBuildingsConfig = {
+  TILE_RADIUS: IS_MOBILE ? 0 : 2,
+  MIN_HEIGHT: 18,
+  MIN_AREA: 350,
 };
 
 // Web Worker settings for parallel processing

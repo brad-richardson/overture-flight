@@ -1,4 +1,4 @@
-import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, getRenderer, setShadowsEnabled } from './scene.js';
+import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, refreshSunShadow, updateHaze, getRenderer, setShadowsEnabled } from './scene.js';
 import {
   initControls,
   updatePlane,
@@ -26,16 +26,16 @@ import { updateHUD, showCrashMessage, updateAutopilotIndicator } from './ui.js';
 import { initLazyMinimap, updateLazyMinimap } from './minimap-loader.js';
 import { initTileManager, getTilesToLoad, getTilesToUnload, clearDistantWaterPolygonCache } from './tile-manager.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from './buildings.js';
+import { clearFarBuildings, updateFarBuildings } from './far-buildings.js';
 import { createBaseLayerForTile, removeBaseLayerGroup } from './base-layer.js';
 import { createTransportationForTile, removeTransportationGroup } from './transportation-layer.js';
 import {
   createGroundForTile,
   removeGroundGroup,
   clearAllGroundTiles,
-  queueExpandedTile,
+  queueExpandedTiles,
   getExpandedTilesToLoad,
   getExpandedTilesToUnload,
-  pruneExpandedQueue,
   removeExpandedTile,
   unloadExpandedTiles,
   clearAllExpandedTiles,
@@ -208,7 +208,10 @@ function applySettings(next: Settings): void {
   setControlSensitivity(settings.controlSensitivity);
   setShadowsEnabled(graphics.shadows);
   updateBasePixelRatio();
-  if (!graphics.expandedTerrain) unloadExpandedTiles();
+  if (!graphics.expandedTerrain) {
+    unloadExpandedTiles();
+    clearFarBuildings();
+  }
 }
 
 // Update base pixel ratio when device pixel ratio changes (monitor switch, zoom)
@@ -331,6 +334,7 @@ function clearOriginDependentWorld(): void {
   clearBuildingColliders();
   clearAllGroundTiles();
   clearAllExpandedTiles();
+  clearFarBuildings();
   clearAllFeatures();
 }
 
@@ -391,16 +395,17 @@ async function loadCoreTileBundle(
   x: number,
   y: number,
   z: number,
+  viewer: { lng: number; lat: number },
   isStillCurrent: () => boolean
 ): Promise<TileMeshes> {
   const tasks: Promise<THREE.Group | null>[] = GROUND_TEXTURE.ENABLED
     ? [
         guardSceneGroup(createGroundForTile(x, y, z), isStillCurrent, removeGroundGroup),
-        guardSceneGroup(createBuildingsForTile(x, y, z), isStillCurrent, removeBuildingsGroup),
+        guardSceneGroup(createBuildingsForTile(x, y, z, viewer), isStillCurrent, removeBuildingsGroup),
       ]
     : [
         guardSceneGroup(createBaseLayerForTile(x, y, z), isStillCurrent, removeBaseLayerGroup),
-        guardSceneGroup(createBuildingsForTile(x, y, z), isStillCurrent, removeBuildingsGroup),
+        guardSceneGroup(createBuildingsForTile(x, y, z, viewer), isStillCurrent, removeBuildingsGroup),
         guardSceneGroup(
           createTransportationForTile(x, y, z),
           isStillCurrent,
@@ -454,6 +459,7 @@ async function updateTiles(
   }
 
   const tilesToLoad = getTilesToLoad(lng, lat, heading, speed);
+  const coreTileKeys = new Set(tilesToLoad.map(t => t.key));
 
   // Throttle core tile loading when FPS is critically low
   // This helps prevent a "death spiral" where loading causes more FPS drop
@@ -494,6 +500,7 @@ async function updateTiles(
       tile.x,
       tile.y,
       tile.z,
+      { lng, lat },
       () => tileLifecycle.isCurrent(loadToken)
     ).then(meshes => {
       if (!tileLifecycle.isCurrent(loadToken)) {
@@ -516,6 +523,7 @@ async function updateTiles(
           treesGroup
         ) {
           meshesRef.trees = treesGroup;
+          refreshSunShadow();
         } else if (treesGroup) {
           removeTreesGroup(treesGroup);
         }
@@ -541,7 +549,7 @@ async function updateTiles(
 
     // Keep a 5x5 retention window around the plane; textures outside it are
     // disposed before they can accumulate into a large GPU working set.
-    const tilesToUnload = getTilesToUnload(lng, lat, tileMeshes.keys(), 2);
+    const tilesToUnload = getTilesToUnload(lng, lat, tileMeshes.keys(), 2, coreTileKeys);
     for (const key of tilesToUnload) {
       const meshes = tileMeshes.get(key);
       if (meshes) {
@@ -566,16 +574,11 @@ async function updateTiles(
     && GRAPHICS_PRESETS[settings.graphicsQuality].expandedTerrain
     && currentFps >= EXPANDED_TERRAIN_MIN_FPS
   ) {
-    // Build set of core tile keys (tiles that get full processing with buildings)
-    const coreTileKeys = new Set(tilesToLoad.map(t => t.key));
-
     // Get expanded tiles (outer ring excluding core)
-    const expandedTilesToLoad = getExpandedTilesToLoad(lng, lat, coreTileKeys);
+    const expandedTilesToLoad = getExpandedTilesToLoad(lng, lat, coreTileKeys, heading);
 
-    // Queue expanded tiles for background loading (1 at a time, lowest priority)
-    for (const tile of expandedTilesToLoad) {
-      queueExpandedTile(tile);
-    }
+    // Queue expanded tiles for background loading at lowest priority
+    queueExpandedTiles(expandedTilesToLoad);
 
     // Unload distant expanded tiles
     const expandedTilesToUnload = getExpandedTilesToUnload(lng, lat);
@@ -583,8 +586,10 @@ async function updateTiles(
       removeExpandedTile(key);
     }
 
-    // Prune queue of out-of-range tiles to avoid unnecessary work
-    pruneExpandedQueue(lng, lat);
+    // Distant buildings wait until every core tile is in.
+    if (tileLifecycle.outstandingCount === 0) {
+      updateFarBuildings(lng, lat, heading, key => tileMeshes.has(key));
+    }
   }
 }
 
@@ -699,11 +704,13 @@ function gameLoop(time: number): void {
   // Tile selection allocates and scans several caches, so coordinate it at 5 Hz.
   if (time - lastTileUpdateTime >= TILE_UPDATE_INTERVAL) {
     lastTileUpdateTime = time;
+    updateHaze(planeState.lat);
     void updateTiles(planeState.lng, planeState.lat, planeState.heading, planeState.speed);
   }
 
   // Update sky system (clouds, atmospheric effects)
   updateSkySystem(cappedDelta);
+  updateSunShadow(planeState, terrainHeight);
 
   // Render the scene
   render();
