@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 
 const state = vi.hoisted(() => ({
@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   }>,
   failElevation: false,
   roads: async (): Promise<unknown> => null,
+  semaphore: null as unknown,
 }));
 
 vi.mock('../src/scene.js', async () => {
@@ -112,7 +113,7 @@ vi.mock('../src/feature-picker.js', () => ({
 }));
 
 vi.mock('../src/semaphore.js', () => ({
-  getTileSemaphore: () => null,
+  getTileSemaphore: () => state.semaphore,
   TilePriority: { Z14_GROUND: 0, EXPANDED_TERRAIN: 1 },
 }));
 
@@ -125,6 +126,7 @@ vi.mock('../src/profiling/tile-profiler.js', () => ({
   recordCacheMiss: vi.fn(),
 }));
 
+import { getScene } from '../src/scene.js';
 import {
   clearAllGroundTiles,
   createGroundForTile,
@@ -143,6 +145,12 @@ beforeEach(() => {
   state.quads.length = 0;
   state.failElevation = false;
   state.roads = async () => null;
+  state.semaphore = null;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('terrain layer disposal paths', () => {
@@ -257,6 +265,104 @@ describe('3D roads of a core tile', () => {
     const group = await loading;
     expect(hasExpandedTile(30, 31, 14)).toBe(false);
     expect(roadsOf(group!)).toBeDefined();
+  });
+
+  it('hold back the far tile for 3 seconds at most, then arrive late', async () => {
+    await createExpandedGroundForTile(30, 31, 14);
+    vi.useFakeTimers();
+    let finish: (data: unknown) => void = () => {};
+    state.roads = () => new Promise(resolve => { finish = resolve; });
+    const loading = createGroundForTile(30, 31, 14);
+    await vi.advanceTimersByTimeAsync(2990);
+    expect(hasExpandedTile(30, 31, 14)).toBe(true);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(hasExpandedTile(30, 31, 14)).toBe(false);
+    const group = await loading;
+    expect(group!.parent).not.toBeNull();
+    expect(roadsOf(group!)).toBeUndefined();
+
+    finish(roads);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(roadsOf(group!)).toBeDefined();
+  });
+
+  it('are given up with a tile that goes away during the wait', async () => {
+    await createExpandedGroundForTile(30, 31, 14);
+    let finish: (data: unknown) => void = () => {};
+    state.roads = () => new Promise(resolve => { finish = resolve; });
+    const loading = createGroundForTile(30, 31, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    clearAllGroundTiles();
+    finish(roads);
+    expect(await loading).toBeNull();
+    expect(getScene()!.children.some(child => child.name === 'ground-14/30/31')).toBe(false);
+    expect(hasExpandedTile(30, 31, 14)).toBe(true);
+
+    // The place is free to load again.
+    state.roads = async () => roads;
+    expect(roadsOf((await createGroundForTile(30, 31, 14))!)).toBeDefined();
+  });
+
+  it('are dropped when they arrive after their tile was removed', async () => {
+    let finish: (data: unknown) => void = () => {};
+    state.roads = () => new Promise(resolve => { finish = resolve; });
+    const group = await createGroundForTile(40, 41, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    removeGroundGroup(group!);
+    finish(roads);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(roadsOf(group!)).toBeUndefined();
+  });
+
+  it('are tried again after a failure', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const attempts = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(roads);
+    state.roads = attempts;
+    const group = await createGroundForTile(40, 41, 14);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(roadsOf(group!)).toBeUndefined();
+    expect(warn).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(roadsOf(group!)).toBeDefined();
+    expect(attempts).toHaveBeenCalledTimes(2);
+  });
+
+  it('are given up after four failures, and never tried for a removed tile', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const attempts = vi.fn().mockRejectedValue(new Error('offline'));
+    state.roads = attempts;
+    await createGroundForTile(40, 41, 14);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(attempts).toHaveBeenCalledTimes(4);
+    expect(error).toHaveBeenCalledOnce();
+
+    const other = await createGroundForTile(50, 51, 14);
+    await vi.advanceTimersByTimeAsync(100);
+    removeGroundGroup(other!);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(attempts).toHaveBeenCalledTimes(5);
+  });
+
+  it('do not keep other tiles from loading while they are awaited', async () => {
+    let free = true;
+    state.semaphore = {
+      run: async (create: () => Promise<unknown>) => {
+        expect(free).toBe(true); // Room for one tile at a time
+        free = false;
+        try { return await create(); } finally { free = true; }
+      },
+    };
+    await createExpandedGroundForTile(30, 31, 14);
+    state.roads = () => new Promise(() => {});
+    void createGroundForTile(30, 31, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(hasExpandedTile(30, 31, 14)).toBe(true);
+    expect(await createGroundForTile(60, 61, 14)).not.toBeNull();
+    clearAllGroundTiles();
   });
 
   it('are freed with the tile, while their shared material stays', async () => {

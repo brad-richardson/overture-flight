@@ -17,6 +17,9 @@ import { buildTerrainGrid } from './terrain-grid.js';
 
 const MESH_NAME = 'roads-3d';
 
+/** Waits before trying again to build the roads of a tile, in milliseconds. */
+const RETRY_DELAYS = [2000, 8000, 30_000];
+
 let raisesStreets = true;
 
 /** Choose whether tiles that load from now on get raised streets. The URL switch wins. */
@@ -69,8 +72,41 @@ async function collectGrids(
   }));
 }
 
+async function buildRoadMesh(
+  tileX: number,
+  tileY: number,
+  tileZ: number,
+  isCurrent: () => boolean
+): Promise<THREE.Mesh | null> {
+  const bounds = tileToBounds(tileX, tileY, tileZ);
+  const center = geoToWorld((bounds.west + bounds.east) / 2, (bounds.north + bounds.south) / 2, 0);
+  const origin = getSceneOriginForWorker();
+  const sources = getOvertureSources();
+  const [grids, material] = await Promise.all([
+    collectGrids(tileX, tileY, tileZ, center),
+    getRoadMaterial(getRendererType()),
+  ]);
+  if (!isCurrent()) return null;
+  const data = await getFullPipelineWorkerPool().buildRoads({
+    tileX,
+    tileY,
+    tileZ,
+    basePMTilesUrl: sources.base,
+    transportationPMTilesUrl: sources.transportation,
+    origin,
+    grids,
+    raiseAll: ROADS_3D.RAISE_ALL ?? raisesStreets,
+  });
+  if (!data || !isCurrent()) return null;
+  const mesh = createRoadMesh(data, material);
+  mesh.position.set(center.x, 0, center.z);
+  return mesh;
+}
+
 /**
- * Build the raised roads of a ground tile and add them to its group.
+ * Build the raised roads of a ground tile and add them to its group. Its ground
+ * has no bridges painted on, so a failed build, such as after a lost connection,
+ * is tried again a few times.
  * `isCurrent` tells whether the tile is still on screen when they are ready.
  */
 export async function addRoadsToTile(
@@ -80,34 +116,24 @@ export async function addRoadsToTile(
   tileZ: number,
   isCurrent: () => boolean
 ): Promise<void> {
-  try {
-    const bounds = tileToBounds(tileX, tileY, tileZ);
-    const center = geoToWorld((bounds.west + bounds.east) / 2, (bounds.north + bounds.south) / 2, 0);
-    const origin = getSceneOriginForWorker();
-    const sources = getOvertureSources();
-    const [grids, material] = await Promise.all([
-      collectGrids(tileX, tileY, tileZ, center),
-      getRoadMaterial(getRendererType()),
-    ]);
-    if (!isCurrent()) return;
-    const data = await getFullPipelineWorkerPool().buildRoads({
-      tileX,
-      tileY,
-      tileZ,
-      basePMTilesUrl: sources.base,
-      transportationPMTilesUrl: sources.transportation,
-      origin,
-      grids,
-      raiseAll: ROADS_3D.RAISE_ALL ?? raisesStreets,
-    });
-    if (!data || !isCurrent()) return;
-    const mesh = createRoadMesh(data, material);
-    mesh.position.set(center.x, 0, center.z);
-    group.add(mesh);
-    refreshSunShadow();
-  } catch (error) {
-    // The tile lacks its bridges then, but everything else still works.
-    console.warn(`[Roads] No bridges for tile ${tileZ}/${tileX}/${tileY}:`, error);
+  for (let attempt = 0; isCurrent(); attempt++) {
+    try {
+      const mesh = await buildRoadMesh(tileX, tileY, tileZ, isCurrent);
+      if (mesh) {
+        group.add(mesh);
+        refreshSunShadow();
+      }
+      return;
+    } catch (error) {
+      if (!isCurrent()) return;
+      const name = `${tileZ}/${tileX}/${tileY}`;
+      if (attempt >= RETRY_DELAYS.length) {
+        console.error(`[Roads] Gave up on the bridges of tile ${name}:`, error);
+        return;
+      }
+      console.warn(`[Roads] No bridges yet for tile ${name}, trying again:`, error);
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[attempt]));
+    }
   }
 }
 

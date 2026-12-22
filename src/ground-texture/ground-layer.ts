@@ -87,20 +87,51 @@ export async function createGroundForTile(
   // Use semaphore to limit concurrent tile processing (maintains 60fps)
   // Z14 ground tiles have highest priority
   const semaphore = getTileSemaphore();
+  const create = (): Promise<THREE.Group | null> => createGroundForTileInner(tileX, tileY, tileZ, key);
   try {
-    if (semaphore) {
-      return await semaphore.run(() => createGroundForTileInner(tileX, tileY, tileZ, key), TilePriority.Z14_GROUND);
-    }
-    return await createGroundForTileInner(tileX, tileY, tileZ, key);
-  } catch (error) {
-    // Ensure cleanup on error to prevent permanently stuck entries
+    const group = await (semaphore ? semaphore.run(create, TilePriority.Z14_GROUND) : create());
+    // Waiting for bridges must not hold up other tiles, so it happens out here.
+    return group && await showGroundTile(group, tileX, tileY, tileZ, key);
+  } finally {
     loadingTiles.delete(key);
-    throw error;
   }
 }
 
 /**
- * Inner implementation of tile creation (runs with semaphore permit)
+ * Put a finished ground tile on screen, in place of any far tile there.
+ * Returns null if it was removed in the meantime.
+ */
+async function showGroundTile(
+  group: THREE.Group,
+  tileX: number,
+  tileY: number,
+  tileZ: number,
+  key: string
+): Promise<THREE.Group | null> {
+  const isCurrent = (): boolean => activeTiles.get(key)?.group === group;
+  if (ROADS_3D.BRIDGES && isCurrent()) {
+    const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent);
+    // This ground has no bridges painted on. If a far tile already shows them,
+    // keep that until the 3D ones are ready. Otherwise they arrive a little
+    // later, like buildings do.
+    if (hasExpandedTile(tileX, tileY, tileZ)) {
+      await Promise.race([roads, new Promise(resolve => setTimeout(resolve, MAX_BRIDGE_WAIT))]);
+    }
+  }
+  const scene = getScene();
+  if (!scene || !isCurrent()) return null;
+
+  scene.add(group);
+  refreshSunShadow();
+
+  // Promote: remove any expanded tile at this position (expanded tiles are terrain-only)
+  // Core tiles have full features (buildings, etc), so they take precedence
+  promoteExpandedToCore(tileX, tileY, tileZ);
+  return group;
+}
+
+/**
+ * Prepare a ground tile without showing it (runs with semaphore permit)
  */
 async function createGroundForTileInner(
   tileX: number,
@@ -112,11 +143,7 @@ async function createGroundForTileInner(
   profiler.startTile(key);
 
   try {
-    const scene = getScene();
-    if (!scene) {
-      loadingTiles.delete(key);
-      return null;
-    }
+    if (!getScene()) return null;
 
   const bounds = tileToBounds(tileX, tileY, tileZ);
   const cache = getCache();
@@ -231,32 +258,6 @@ async function createGroundForTileInner(
       key,
     });
     quadTransferredToActiveTile = true;
-
-    if (ROADS_3D.BRIDGES) {
-      const isCurrent = (): boolean => activeTiles.get(key)?.group === group;
-      const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent);
-      // This ground has no bridges painted on. If a far tile already shows them,
-      // keep that until the 3D ones are ready. Otherwise they arrive a little
-      // later, like buildings do.
-      if (hasExpandedTile(tileX, tileY, tileZ)) {
-        await Promise.race([roads, new Promise(resolve => setTimeout(resolve, MAX_BRIDGE_WAIT))]);
-        if (!isCurrent()) {
-          loadingTiles.delete(key);
-          return null;
-        }
-      }
-    }
-
-    // Add to scene
-    scene.add(group);
-    refreshSunShadow();
-
-    // Promote: remove any expanded tile at this position (expanded tiles are terrain-only)
-    // Core tiles have full features (buildings, etc), so they take precedence
-    promoteExpandedToCore(tileX, tileY, tileZ);
-
-    // Mark loading complete
-    loadingTiles.delete(key);
 
     return group;
   } finally {
