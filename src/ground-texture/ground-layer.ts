@@ -3,6 +3,7 @@ import type { GroundTileData } from './types.js';
 import { TileTextureCache } from './tile-texture-cache.js';
 import { TerrainQuad } from './terrain-quad.js';
 import { createGroundTexture } from './ground-tile-texture.js';
+import { getGroundWorkers } from './ground-workers.js';
 import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getScene, refreshSunShadow } from '../scene.js';
@@ -11,8 +12,8 @@ import { GROUND_TEXTURE } from '../constants.js';
 import { has3dBridges } from '../road-detail.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
+import { tileQueue } from '../tile-queue.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
 import * as profiler from '../profiling/tile-profiler.js';
 import {
   getCachedTexture,
@@ -85,14 +86,13 @@ export async function createGroundForTile(
   // Mark as loading
   loadingTiles.add(key);
 
-  // Use semaphore to limit concurrent tile processing (maintains 60fps)
-  // Z14 ground tiles have highest priority
-  const semaphore = getTileSemaphore();
+  const pool = getFullPipelineWorkerPool();
   const bridgesIn3d = has3dBridges();
-  const create = (): Promise<THREE.Group | null> =>
-    createGroundForTileInner(tileX, tileY, tileZ, key, bridgesIn3d);
   try {
-    const group = await (semaphore ? semaphore.run(create, TilePriority.Z14_GROUND) : create());
+    const group = await tileQueue.run('ground', async () => {
+      if (pool.isTerminated) return null; // By a teleport, so this tile isn't wanted any more
+      return await createGroundForTileInner(tileX, tileY, tileZ, key, bridgesIn3d);
+    });
     // Waiting for bridges must not hold up other tiles, so it happens out here.
     return group && await showGroundTile(group, tileX, tileY, tileZ, key, bridgesIn3d);
   } finally {
@@ -136,7 +136,7 @@ async function showGroundTile(
 }
 
 /**
- * Prepare a ground tile without showing it (runs with semaphore permit)
+ * Prepare a ground tile without showing it (runs when its turn comes)
  */
 async function createGroundForTileInner(
   tileX: number,
@@ -197,15 +197,12 @@ async function createGroundForTileInner(
     profiler.recordCacheMiss();
   }
 
-  // Register tile for lazy feature picking
-  // Features are only loaded when user enables feature picking in settings
-  registerTileForLazyPicking(tileX, tileY, tileZ, key);
-
   if (!texture) {
     // Full pipeline: fetches, parses, renders all in worker (avoids structured clone overhead)
     profiler.startPhase(key, 'fullPipeline');
-    const fullPipelinePool = getFullPipelineWorkerPool();
-    const result = await fullPipelinePool.renderTile(
+    const workers = await getGroundWorkers();
+    if (!workers) return null;
+    const result = await workers.renderTile(
       tileX,
       tileY,
       tileZ,
@@ -266,6 +263,10 @@ async function createGroundForTileInner(
       textureKey,
     });
     quadTransferredToActiveTile = true;
+
+    // Register tile for lazy feature picking
+    // Features are only loaded when user enables feature picking in settings
+    registerTileForLazyPicking(tileX, tileY, tileZ, key);
 
     return group;
   } finally {

@@ -8,8 +8,9 @@ import { tileToBounds, lngLatToTile } from '../tile-manager.js';
 import { getScene } from '../scene.js';
 import { EXPANDED_TERRAIN, GROUND_TEXTURE } from '../constants.js';
 import { getOvertureSources } from '../overture-sources.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
-import { getFullPipelineWorkerPool } from '../workers/index.js';
+import { RetryPauses } from '../retry-pauses.js';
+import { tileQueue } from '../tile-queue.js';
+import { getGroundWorkers } from './ground-workers.js';
 import { disposeTexture } from '../renderer/texture-disposal.js';
 import {
   TileLifecycleCoordinator,
@@ -45,6 +46,8 @@ const expandedTileQueue: TileInfo[] = [];
 const queuedExpandedTileKeys = new Set<string>();
 let isProcessingQueue = false;
 
+const retries = new RetryPauses();
+
 // Dedicated texture cache for expanded tiles (separate from core tiles)
 // This ensures expanded tiles are evicted before core tiles
 let expandedTextureCache: TileTextureCache | null = null;
@@ -79,7 +82,7 @@ function queueExpandedTile(tile: TileInfo): void {
     return;
   }
 
-  if (queuedExpandedTileKeys.has(key)) {
+  if (queuedExpandedTileKeys.has(key) || !retries.mayTry(key)) {
     return;
   }
 
@@ -165,24 +168,23 @@ export async function createExpandedGroundForTile(
     return null;
   }
 
-  // Use semaphore to limit concurrent tile processing
-  // EXPANDED_TERRAIN has lowest priority (after buildings)
-  const semaphore = getTileSemaphore();
   try {
-    if (semaphore) {
-      return await semaphore.run(
-        () => createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken),
-        TilePriority.EXPANDED_TERRAIN
-      );
-    }
-    return await createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken);
+    const group = await tileQueue.run('farGround', async () => {
+      if (!expandedLifecycle.isCurrent(loadToken)) return null;
+      return await createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken);
+    });
+    retries.forget(key);
+    return group;
+  } catch (error) {
+    if (expandedLifecycle.isCurrent(loadToken)) retries.failed(key, error);
+    throw error;
   } finally {
     expandedLifecycle.release(loadToken);
   }
 }
 
 /**
- * Inner implementation of expanded tile creation (runs with semaphore permit)
+ * Inner implementation of expanded tile creation (runs when its turn comes)
  */
 async function createExpandedGroundForTileInner(
   tileX: number,
@@ -205,9 +207,10 @@ async function createExpandedGroundForTileInner(
 
   if (!texture) {
     // Full pipeline: fetch, parse, render all in worker (same as core tiles)
-    const fullPipelinePool = getFullPipelineWorkerPool();
+    const workers = await getGroundWorkers();
+    if (!workers) return null;
     const overtureSources = getOvertureSources();
-    const result = await fullPipelinePool.renderTile(
+    const result = await workers.renderTile(
       tileX,
       tileY,
       tileZ,
@@ -470,6 +473,7 @@ export function unloadExpandedTiles(): void {
 export function clearAllExpandedTiles(): void {
   unloadExpandedTiles();
   promotedTiles.clear();
+  retries.clear();
 
   // Clear texture cache
   if (expandedTextureCache) {

@@ -23,6 +23,8 @@ import type {
   LandcoverTreeConfig,
   ElevationConfig,
 } from './types.js';
+import { WorkerBrokenError } from '../retry-pauses.js';
+import { tileQueue } from '../tile-queue.js';
 import { awakeTimeout } from './awake-timeout.js';
 import { getWorkerPoolSize } from './budget.js';
 import type { RoadMeshData } from './road-mesh.js';
@@ -1557,7 +1559,9 @@ export class FullPipelineWorkerPool {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private pmtilesInitialized = false;
-  private recoveringWorkers = new Set<number>(); // Prevent concurrent recovery of same worker
+  /** Ends the wait for the first worker. Null when nothing is waiting. */
+  private endStart: ((isStarted: boolean) => void) | null = null;
+  isTerminated = false;
 
   constructor(private poolSize: number = getWorkerPoolSize('fullPipeline')) {}
 
@@ -1578,119 +1582,49 @@ export class FullPipelineWorkerPool {
   }
 
   private async doInitialize(): Promise<void> {
-    // Create full pipeline workers
-    for (let i = 0; i < this.poolSize; i++) {
-      try {
-        const worker = new Worker(
-          new URL('./full-pipeline.worker.ts', import.meta.url),
-          { type: 'module' }
-        );
-
-        const state: WorkerState = {
-          worker,
-          ready: false,
-          pendingCount: 0,
-        };
-
-        worker.onmessage = (event) => this.handleMessage(i, event);
-        worker.onerror = (event) => this.handleError(i, event);
-        worker.onmessageerror = () => this.handleMessageError(i);
-
-        this.workers.push(state);
-      } catch (error) {
-        console.warn(`Failed to create full-pipeline worker ${i}:`, error);
-      }
+    this.isSupported = await this.startWorkers();
+    if (!this.isSupported && !this.isTerminated) {
+      // Without them there is no ground at all, so don't give up on a hiccup.
+      await new Promise(resolve => setTimeout(resolve, WORKER_RETRY_PAUSE_MS));
+      this.isSupported = !this.isTerminated && await this.startWorkers();
     }
-
-    if (this.workers.length === 0) {
-      console.warn('Full pipeline workers not available');
-      this.isSupported = false;
-      this.initialized = true;
-      return;
-    }
-
-    // Wait for workers to signal ready
-    await new Promise<void>((resolve) => {
-      let readyCount = 0;
-      const originalHandlers = new Map<WorkerState, ((event: MessageEvent) => void) | null>();
-
-      const checkReady = () => {
-        readyCount++;
-        if (readyCount >= this.workers.length) {
-          resolve();
-        }
-      };
-
-      for (const state of this.workers) {
-        // Check if worker already signaled ready (race condition: READY arrived before this loop)
-        if (state.ready) {
-          checkReady();
-          continue;
-        }
-
-        const originalHandler = state.worker.onmessage;
-        originalHandlers.set(state, originalHandler);
-
-        state.worker.onmessage = (event) => {
-          if (event.data.type === 'READY') {
-            state.ready = true;
-            state.worker.onmessage = originalHandler;
-            originalHandlers.delete(state);
-            checkReady();
-          }
-        };
-      }
-
-      // Timeout after 5 seconds
-      setTimeout(() => {
-        for (const state of this.workers) {
-          if (!state.ready) {
-            state.ready = true; // Mark as ready even if no signal
-            // Restore original handler so worker can still process messages
-            const originalHandler = originalHandlers.get(state);
-            if (originalHandler !== undefined) {
-              state.worker.onmessage = originalHandler;
-            }
-          }
-        }
-        originalHandlers.clear();
-        resolve();
-      }, 5000);
-    });
-
-    // Check OffscreenCanvas support
-    const firstWorker = this.workers[0];
-    if (firstWorker) {
-      try {
-        const checkId = crypto.randomUUID();
-        const supported = await new Promise<boolean>((resolve) => {
-          const timeout = setTimeout(() => resolve(false), 3000);
-
-          const handler = (event: MessageEvent) => {
-            if (event.data.id === checkId) {
-              clearTimeout(timeout);
-              firstWorker.worker.removeEventListener('message', handler);
-              resolve(event.data.supported ?? false);
-            }
-          };
-          firstWorker.worker.addEventListener('message', handler);
-
-          firstWorker.worker.postMessage({
-            type: 'CAPABILITY_CHECK',
-            id: checkId,
-          });
-        });
-
-        if (!supported) {
-          console.warn('Full pipeline workers: OffscreenCanvas not supported');
-          this.isSupported = false;
-        }
-      } catch {
-        this.isSupported = false;
-      }
-    }
-
     this.initialized = true;
+  }
+
+  /** Resolves as soon as one worker is ready. The others join in later. */
+  private async startWorkers(): Promise<boolean> {
+    const isStarted = await new Promise<boolean>(resolve => {
+      const timer = awakeTimeout(() => this.endStart?.(false), WORKER_START_LIMIT_MS);
+      this.endStart = (isStarted) => {
+        clearTimeout(timer);
+        this.endStart = null;
+        resolve(isStarted);
+      };
+      for (let i = 0; i < this.poolSize; i++) {
+        try {
+          this.workers.push(this.createWorker(this.workers.length));
+        } catch (error) {
+          console.warn(`Failed to create full-pipeline worker ${i}:`, error);
+        }
+      }
+      if (this.workers.length === 0) this.endStart(false);
+    });
+    if (!isStarted && !this.isTerminated) {
+      console.warn('Full pipeline workers could not be started');
+      this.stopWorkers();
+    }
+    return isStarted;
+  }
+
+  private createWorker(workerIndex: number): WorkerState {
+    const worker = new Worker(
+      new URL('./full-pipeline.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    worker.onmessage = (event) => this.handleMessage(workerIndex, event);
+    worker.onerror = (event) => this.handleError(workerIndex, event);
+    worker.onmessageerror = () => this.handleMessageError(workerIndex);
+    return { worker, ready: false, pendingCount: 0 };
   }
 
   /**
@@ -1699,11 +1633,9 @@ export class FullPipelineWorkerPool {
   private handleMessage(workerIndex: number, event: MessageEvent): void {
     const response = event.data;
 
-    // Handle READY signals - mark worker as ready (may arrive before init waiting loop)
     if (response?.type === 'READY') {
-      if (this.workers[workerIndex]) {
-        this.workers[workerIndex].ready = true;
-      }
+      if (this.workers[workerIndex]) this.workers[workerIndex].ready = true;
+      this.endStart?.(response.supported);
       return;
     }
 
@@ -1752,36 +1684,40 @@ export class FullPipelineWorkerPool {
     const state = this.workers[workerIndex];
     if (!state) return;
 
-    // Prevent concurrent recovery of the same worker
-    if (this.recoveringWorkers.has(workerIndex)) {
-      return;
+    state.worker.terminate();
+    this.rejectTasks(workerIndex, state.ready);
+    if (state.ready) {
+      this.replaceWorker(workerIndex);
+    } else {
+      // Its script didn't load. Asking again at once would likely fail as well.
+      setTimeout(() => {
+        if (this.workers[workerIndex] === state) this.replaceWorker(workerIndex);
+      }, WORKER_RETRY_PAUSE_MS);
     }
-    this.recoveringWorkers.add(workerIndex);
+  }
 
+  private rejectTasks(workerIndex: number, wasReady: boolean): void {
+    for (const [id, task] of this.pendingTasks) {
+      if (task.workerIndex !== workerIndex) continue;
+      clearTimeout(task.timeoutId);
+      this.pendingTasks.delete(id);
+      // Before it was ready, the tile can't have been the cause.
+      task.reject(new (wasReady ? WorkerBrokenError : Error)('Full pipeline worker failed'));
+    }
+  }
+
+  private replaceWorker(workerIndex: number): void {
+    this.rejectTasks(workerIndex, false); // Those sent since it failed
     try {
-      state.worker.terminate();
-
-      const newWorker = new Worker(
-        new URL('./full-pipeline.worker.ts', import.meta.url),
-        { type: 'module' }
-      );
-
-      newWorker.onmessage = (event) => this.handleMessage(workerIndex, event);
-      newWorker.onerror = (event) => this.handleError(workerIndex, event);
-      newWorker.onmessageerror = () => this.handleMessageError(workerIndex);
-
-      this.workers[workerIndex] = {
-        worker: newWorker,
-        ready: true,
-        pendingCount: 0,
-      };
+      const state = this.createWorker(workerIndex);
+      this.workers[workerIndex] = state;
 
       // Re-initialize PMTiles in the new worker if URLs are cached
       // Capture URLs atomically to prevent partial reads during concurrent access
       const baseUrl = this.cachedBasePMTilesUrl;
       const transportUrl = this.cachedTransportationPMTilesUrl;
       if (this.pmtilesInitialized && baseUrl && transportUrl) {
-        newWorker.postMessage({
+        state.worker.postMessage({
           type: 'INIT_PMTILES',
           id: crypto.randomUUID(),
           payload: {
@@ -1792,8 +1728,6 @@ export class FullPipelineWorkerPool {
       }
     } catch (error) {
       console.error(`Failed to recover full pipeline worker ${workerIndex}:`, error);
-    } finally {
-      this.recoveringWorkers.delete(workerIndex);
     }
   }
 
@@ -1807,10 +1741,12 @@ export class FullPipelineWorkerPool {
   private selectWorkerIndex(): number {
     let bestIndex = -1;
     let bestCount = Infinity;
+    // One that is being replaced only gets work if there is no other.
+    const isAnyReady = this.workers.some(worker => worker.ready);
 
     for (let i = 0; i < this.workers.length; i++) {
       const worker = this.workers[i];
-      if (worker.ready && worker.pendingCount < bestCount) {
+      if (worker.ready === isAnyReady && worker.pendingCount < bestCount) {
         bestIndex = i;
         bestCount = worker.pendingCount;
       }
@@ -1928,6 +1864,12 @@ export class FullPipelineWorkerPool {
    * Terminate all workers
    */
   terminate(): void {
+    this.isTerminated = true;
+    this.endStart?.(false);
+    this.stopWorkers();
+  }
+
+  private stopWorkers(): void {
     for (const [_id, task] of this.pendingTasks) {
       clearTimeout(task.timeoutId);
       task.reject(new Error('Full pipeline worker pool terminated'));
@@ -2340,4 +2282,5 @@ export function cancelWorkerTasksForWorldChange(): void {
   resetBuildingGeometryWorkerPool();
   resetFullPipelineWorkerPool();
   resetTreeProcessingWorkerPool();
+  tileQueue.freeAll();
 }

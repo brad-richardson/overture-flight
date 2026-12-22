@@ -123,12 +123,7 @@ interface InitRequest {
   };
 }
 
-interface CapabilityRequest {
-  type: 'CAPABILITY_CHECK';
-  id: string;
-}
-
-type WorkerRequest = FullPipelineRequest | BuildRoadsRequest | InitRequest | CapabilityRequest;
+type WorkerRequest = FullPipelineRequest | BuildRoadsRequest | InitRequest;
 
 /**
  * Initialize PMTiles sources (called once, lazy)
@@ -590,16 +585,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   try {
     switch (request.type) {
-      case 'CAPABILITY_CHECK': {
-        const response: WorkerResponse = {
-          type: 'CAPABILITY_CHECK_RESULT',
-          id: request.id,
-          supported: offscreenCanvasSupported,
-        };
-        self.postMessage(response);
-        break;
-      }
-
       case 'INIT_PMTILES': {
         const { basePMTilesUrl, transportationPMTilesUrl } = request.payload;
         await initializePMTiles(basePMTilesUrl, transportationPMTilesUrl);
@@ -700,4 +685,4 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 };
 
 // Signal that worker is ready
-self.postMessage({ type: 'READY' });
+self.postMessage({ type: 'READY', supported: offscreenCanvasSupported });
