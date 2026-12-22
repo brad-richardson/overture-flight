@@ -11,6 +11,7 @@ import {
 import { getBuildingAtlas } from './building-atlas.js';
 import { registerBuildingColliders, unregisterBuildingColliders } from './collision.js';
 import { storeFeatures, removeStoredFeatures } from './feature-picker.js';
+import { freeVertexArraysOnceDrawn } from './free-vertex-arrays.js';
 import type { StoredFeature } from './feature-picker.js';
 import { getTileSemaphore, TilePriority } from './semaphore.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
@@ -129,7 +130,11 @@ export function createBuildingMesh(buffers: BuildingGeometryBuffers): THREE.Mesh
   geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
   if (buffers.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
-  return new THREE.Mesh(geometry, getBuildingMaterial());
+  const mesh = new THREE.Mesh(geometry, getBuildingMaterial());
+  // Clicks find buildings by their collision outlines instead
+  mesh.raycast = () => {};
+  freeVertexArraysOnceDrawn(mesh);
+  return mesh;
 }
 
 /** Elevation settings for worker-side terrain lookups (the HTTP cache should hit). */

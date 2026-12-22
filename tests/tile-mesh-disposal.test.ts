@@ -14,6 +14,8 @@ vi.mock('../src/scene.js', async () => {
   const scene = new THREE.Scene();
   return {
     getScene: () => scene,
+    getCamera: () => null,
+    getRendererType: () => 'webgpu',
     getSceneOriginForWorker: () => ({ lng: 0, lat: 0 }),
     geoToWorld: (lng: number, lat: number, alt: number) => ({ x: lng, y: alt, z: -lat }),
     refreshSunShadow: () => {},
@@ -60,7 +62,7 @@ vi.mock('../src/constants.js', async (original) => {
   return { ...constants, FAR_BUILDINGS: { ...constants.FAR_BUILDINGS, TILE_RADIUS: 2 } };
 });
 
-import { getScene } from '../src/scene.js';
+import { getCamera, getScene } from '../src/scene.js';
 import { createBuildingsForTile, removeBuildingsGroup } from '../src/buildings.js';
 import { clearFarBuildings, updateFarBuildings } from '../src/far-buildings.js';
 import { createTreesForTile, removeTreesGroup } from '../src/tree-layer.js';
@@ -113,5 +115,27 @@ describe('removing a tile releases its meshes', () => {
 
     removeTreesGroup(group!);
     expect(released()).toBe(4);
+  });
+
+  it('keeps only the GPU copy of building shapes once they are drawn', async () => {
+    const group = await createBuildingsForTile(8192, 8192, 14, { lng: 0, lat: 0 });
+    updateFarBuildings(0, 0, 0, () => false);
+    await vi.waitFor(() => expect(meshesIn(getScene()!)).toHaveLength(2));
+    const meshes = meshesIn(getScene()!);
+    const sizes = () => meshes.map(({ geometry }) => geometry.attributes.position.array.length + geometry.index!.array.length);
+    expect(sizes()).toEqual([12, 12]);
+
+    for (const mesh of meshes) {
+      mesh.onAfterRender(
+        {} as THREE.WebGLRenderer, getScene()!, getCamera()!, mesh.geometry, mesh.material as THREE.Material, null as never
+      );
+    }
+    expect(sizes()).toEqual([0, 0]);
+
+    // Looking for what was clicked must not read shapes that are gone
+    for (const mesh of meshes) expect(mesh.raycast).not.toBe(THREE.Mesh.prototype.raycast);
+
+    clearFarBuildings();
+    removeBuildingsGroup(group!);
   });
 });
