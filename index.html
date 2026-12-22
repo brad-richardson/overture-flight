@@ -732,6 +732,13 @@
       }
     }
 
+    /* Tablets: the joystick shares the corner with the player list */
+    @media (min-width: 769px) and (min-height: 501px) {
+      body:has(#joystick-container) #players {
+        bottom: 190px;
+      }
+    }
+
     /* Prevent text selection on touch */
     #joystick-container,
     #throttle-container {
