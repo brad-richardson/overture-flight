@@ -5,6 +5,9 @@
  */
 
 import type { WorkerRequest, WorkerResponse, DecodeElevationResult } from './types.js';
+import { joinDownloadMeter } from '../download-meter.js';
+
+joinDownloadMeter(self);
 
 // Check if OffscreenCanvas is available
 const hasOffscreenCanvas = typeof OffscreenCanvas !== 'undefined';

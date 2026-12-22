@@ -11,6 +11,9 @@
 import type { WorkerRequest, WorkerResponse } from './types.js';
 import { readBuildingTile } from './building-tile.js';
 import { buildBuildingGeometry, getBuildingTransferables } from './building-geometry-builder.js';
+import { joinDownloadMeter } from '../download-meter.js';
+
+joinDownloadMeter(self);
 
 /**
  * Handle incoming messages from the main thread
