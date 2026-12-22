@@ -207,7 +207,7 @@ function drawAtlas(): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = FACADE_WIDTH;
   canvas.height = FACADE_HEIGHT;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -230,13 +230,41 @@ function drawAtlas(): THREE.Texture {
     }
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const texture = createAtlasTexture(data, canvas.width, canvas.height);
   texture.wrapS = THREE.RepeatWrapping;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+/**
+ * Wrap canvas pixels (top row first) in a texture that owns its data.
+ *
+ * The atlas is uploaded once, when the first buildings render. iOS can discard
+ * a canvas's contents before then, and a blank atlas turns every building black.
+ */
+export function createAtlasTexture(
+  pixels: ArrayLike<number>,
+  width: number,
+  height: number = width
+): THREE.DataTexture {
+  // Texture data starts at the bottom row.
+  const data = new Uint8Array(pixels.length);
+  const rowBytes = width * 4;
+  for (let row = 0; row < height; row++) {
+    for (let i = 0; i < rowBytes; i++) {
+      data[(height - 1 - row) * rowBytes + i] = pixels[row * rowBytes + i];
+    }
+  }
+
+  const texture = new THREE.DataTexture(data, width, height);
+  texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 4;
+  texture.generateMipmaps = true; // Off by default for data textures
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
   return texture;
 }
 
