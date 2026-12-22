@@ -66,3 +66,18 @@ export async function createRenderer(options: {
     type: 'webgl',
   };
 }
+
+/**
+ * Call back when WebGPU loses its device. The picture then stays as it is, as
+ * three stops drawing. With WebGL, the browser and three recover by themselves.
+ */
+export function onGraphicsLost(renderer: object, callback: () => void): void {
+  const { onDeviceLost } = renderer as { onDeviceLost?: (info: unknown) => void };
+  if (!onDeviceLost) return;
+  Object.assign(renderer, {
+    onDeviceLost(info: unknown) {
+      onDeviceLost.call(renderer, info);
+      callback();
+    },
+  });
+}

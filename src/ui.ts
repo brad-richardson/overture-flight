@@ -57,6 +57,39 @@ export function showCrashMessage(): void {
   }, 1500);
 }
 
+let hasMentionedBuildings = false;
+
+/** Said once, or it would come back with every new tile. */
+export function showNoBuildingsNotice(): void {
+  if (hasMentionedBuildings || document.getElementById('reload-notice')) return;
+  hasMentionedBuildings = true;
+  showReloadNotice('The buildings can\'t load.');
+}
+
+export function showGraphicsLostNotice(): void {
+  document.getElementById('reload-notice')?.remove();
+  showReloadNotice('The graphics stopped working.');
+}
+
+/** Say that something stopped for good, which only loading the page again can fix. */
+function showReloadNotice(problem: string): void {
+  const notice = document.createElement('div');
+  notice.id = 'reload-notice';
+  notice.setAttribute('role', 'alert');
+  notice.append(problem);
+
+  const addButton = (label: string, action: () => void): void => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    notice.append(button);
+  };
+  addButton('Reload', () => location.reload());
+  addButton('Close', () => notice.remove());
+  document.body.append(notice);
+}
+
 /**
  * Initialize autopilot indicator
  */

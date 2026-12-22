@@ -332,10 +332,10 @@ export function parseMVT(
 
 /**
  * Parse MVT data asynchronously using web worker (if enabled)
- * Falls back to synchronous parsing on main thread if workers disabled.
+ * Falls back to synchronous parsing on main thread if workers are disabled or fail.
  * Rejects when the tile can't be read, so that it doesn't look like an empty one.
  *
- * @param data - MVT tile ArrayBuffer (NOTE: this buffer is transferred to worker and becomes unusable)
+ * @param data - MVT tile ArrayBuffer
  * @param tileX - Tile X coordinate
  * @param tileY - Tile Y coordinate
  * @param zoom - Zoom level
@@ -361,9 +361,10 @@ export async function parseMVTAsync(
     mark(`mvt:parse:async:start:${tileKey}`);
   }
 
+  const pool = getMVTWorkerPool();
   try {
-    const pool = getMVTWorkerPool();
-    const result = await pool.parseMVT(data, tileX, tileY, zoom, layerName);
+    // The worker takes what it is sent, so keep the original for the page.
+    const result = await pool.parseMVT(data.slice(0), tileX, tileY, zoom, layerName);
 
     // Convert CompactFeature[] back to ParsedFeature[]
     const features = result.features.map(compactFeatureToFeature);
@@ -377,8 +378,10 @@ export async function parseMVTAsync(
 
     return features;
   } catch (error) {
-    // The data may have gone to the worker, so there is nothing left to parse here.
-    throw new Error(`Could not parse tile ${tileKey}`, { cause: error });
+    // A teleport stops the workers, and then nobody wants this tile any more.
+    if (pool !== getMVTWorkerPool()) throw new Error(`Stopped reading tile ${tileKey}`, { cause: error });
+    console.warn(`MVT worker parsing failed for ${tileKey}, falling back to main thread:`, error);
+    return parseMVT(data, tileX, tileY, zoom, layerName);
   }
 }
 
@@ -500,7 +503,7 @@ export async function loadBuildingTile(
   const source = downloaded ?? await downloadBuildingTile(x, y, zoom, TilePriority.BUILDINGS);
   if (!source) return [];
   // Parsing takes the buffer away, and a tile being built may still need it.
-  const features = await parseMVTAsync(source.data.slice(0), source.x, source.y, source.z, null);
+  const features = await parseMVTAsync(source.data, source.x, source.y, source.z, null);
   return source.z < zoom
     ? features.filter(feature => buildingFeatureBelongsToTile(feature, x, y, zoom))
     : features;

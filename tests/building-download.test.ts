@@ -14,7 +14,7 @@ vi.mock('../src/overture-sources.js', () => ({
   isUnavailableOvertureSource: () => false,
 }));
 vi.mock('../src/workers/index.js', () => ({
-  getMVTWorkerPool: () => ({ parseMVT: mocks.parseMVT }),
+  getMVTWorkerPool: () => mocks,
   compactFeatureToFeature: (feature: unknown) => feature,
 }));
 
@@ -103,7 +103,8 @@ describe('downloading buildings', () => {
   });
 
   it('reports a tile that cannot be read', async () => {
-    mocks.parseMVT.mockRejectedValue(new Error('worker is gone'));
-    await expect(loadBuildingTile(1, 2, 14)).rejects.toThrow('Could not parse tile 14/1/2');
+    mocks.parseMVT.mockRejectedValue(new Error('unreadable'));
+    mocks.getZxy.mockResolvedValue({ data: new Uint8Array([0xff, 0xff]).buffer });
+    await expect(loadBuildingTile(1, 2, 14)).rejects.toThrow();
   });
 });

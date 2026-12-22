@@ -23,6 +23,7 @@ import type {
   LandcoverTreeConfig,
   ElevationConfig,
 } from './types.js';
+import { awakeTimeout } from './awake-timeout.js';
 import { getWorkerPoolSize } from './budget.js';
 import type { RoadMeshData } from './road-mesh.js';
 import type { TerrainGrid } from './terrain-surface.js';
@@ -57,6 +58,10 @@ interface WorkerState {
  * Default task timeout (10 seconds)
  */
 const TASK_TIMEOUT_MS = 10000;
+
+// Includes downloading the worker's script, which takes a while on a slow network
+const WORKER_START_LIMIT_MS = 30_000;
+const WORKER_RETRY_PAUSE_MS = 2_000;
 
 /**
  * Timeouts for tree processing
@@ -483,10 +488,10 @@ export class MVTWorkerPool {
   private checkCapability(workerIndex: number): Promise<boolean> {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
-      const timeout = setTimeout(() => {
+      const timeout = awakeTimeout(() => {
         this.pendingTasks.delete(id);
         reject(new Error('Capability check timeout'));
-      }, 5000);
+      }, WORKER_START_LIMIT_MS);
 
       this.pendingTasks.set(id, {
         resolve: (result) => resolve(result as boolean),
@@ -1206,6 +1211,7 @@ export class BuildingGeometryWorkerPool {
   private isSupported = true;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
+  private isTerminated = false;
 
   constructor(private poolSize: number = getWorkerPoolSize('buildingGeometry')) {}
 
@@ -1226,6 +1232,16 @@ export class BuildingGeometryWorkerPool {
   }
 
   private async doInitialize(): Promise<void> {
+    this.isSupported = await this.startWorkers();
+    if (!this.isSupported && !this.isTerminated) {
+      // Without them there are no buildings at all, so don't give up on a hiccup.
+      await new Promise(resolve => setTimeout(resolve, WORKER_RETRY_PAUSE_MS));
+      this.isSupported = !this.isTerminated && await this.startWorkers();
+    }
+    this.initialized = true;
+  }
+
+  private async startWorkers(): Promise<boolean> {
     // Create building geometry workers
     for (let i = 0; i < this.poolSize; i++) {
       try {
@@ -1250,37 +1266,24 @@ export class BuildingGeometryWorkerPool {
       }
     }
 
-    if (this.workers.length === 0) {
-      console.warn('No building geometry workers could be created, falling back to main thread');
-      this.isSupported = false;
-      this.initialized = true;
-      return;
-    }
-
     // Check capability
     try {
-      const supported = await this.checkCapability(0);
-      if (!supported) {
-        console.warn('Building geometry worker capability check failed');
-        this.isSupported = false;
-        this.terminate();
-      }
+      if (this.workers.length > 0 && await this.checkCapability(0)) return true;
+      console.warn('Building geometry workers could not be started');
     } catch (error) {
       console.warn('Building geometry worker capability check failed:', error);
-      this.isSupported = false;
-      this.terminate();
     }
-
-    this.initialized = true;
+    this.stopWorkers();
+    return false;
   }
 
   private checkCapability(workerIndex: number): Promise<boolean> {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
-      const timeout = setTimeout(() => {
+      const timeout = awakeTimeout(() => {
         this.pendingTasks.delete(id);
         reject(new Error('Capability check timeout'));
-      }, 5000);
+      }, WORKER_START_LIMIT_MS);
 
       this.pendingTasks.set(id, {
         resolve: (result) => resolve(result as boolean),
@@ -1419,7 +1422,7 @@ export class BuildingGeometryWorkerPool {
       const workerIndex = this.getLeastLoadedWorker();
       const state = this.workers[workerIndex];
 
-      const timeoutId = setTimeout(() => {
+      const timeoutId = awakeTimeout(() => {
         this.pendingTasks.delete(request.id);
         state.pendingCount--;
         reject(new Error('Task timeout'));
@@ -1467,6 +1470,11 @@ export class BuildingGeometryWorkerPool {
    * Terminate all building geometry workers
    */
   terminate(): void {
+    this.isTerminated = true;
+    this.stopWorkers();
+  }
+
+  private stopWorkers(): void {
     for (const [_id, task] of this.pendingTasks) {
       clearTimeout(task.timeoutId);
       task.reject(new Error('Building geometry worker pool terminated'));

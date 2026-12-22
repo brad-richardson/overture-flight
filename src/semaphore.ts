@@ -5,6 +5,7 @@ import { TILE_CONCURRENCY, FETCH_CONCURRENCY } from './constants.js';
  * Lower number = higher priority (processed first)
  */
 export enum TilePriority {
+  BUILDINGS_HERE = 0, // Buildings around the plane, seen first after a start or teleport
   Z14_GROUND = 1,   // High-detail ground tiles (most important)
   BUILDINGS = 2,    // Buildings (can wait)
   BRIDGES = 3,      // 3D bridges, once the ground and buildings nearby stand
@@ -91,6 +92,7 @@ export class PrioritySemaphore {
    */
   getWaitingByPriority(): Record<TilePriority, number> {
     const counts = {
+      [TilePriority.BUILDINGS_HERE]: 0,
       [TilePriority.Z14_GROUND]: 0,
       [TilePriority.BUILDINGS]: 0,
       [TilePriority.BRIDGES]: 0,

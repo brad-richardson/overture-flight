@@ -22,7 +22,7 @@ import {
   resetCollisionSweep,
   suppressBuildingCollisionsUntilClear,
 } from './collision.js';
-import { updateHUD, showCrashMessage, updateAutopilotIndicator } from './ui.js';
+import { updateHUD, showCrashMessage, showGraphicsLostNotice, updateAutopilotIndicator } from './ui.js';
 import { initLazyMinimap, updateLazyMinimap } from './minimap-loader.js';
 import { initTileManager, getTilesToLoad, getTilesToUnload, clearDistantWaterPolygonCache } from './tile-manager.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from './buildings.js';
@@ -56,6 +56,7 @@ import { initSettingsPanel } from './settings-panel.js';
 import { ResolutionScaler } from './resolution-scaler.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
+import { onGraphicsLost } from './renderer/renderer-factory.js';
 import * as THREE from 'three';
 import { cancelWorkerTasksForWorldChange } from './workers/index.js';
 import { TileLifecycleCoordinator } from './tile-lifecycle-coordinator.js';
@@ -945,6 +946,7 @@ async function init(): Promise<void> {
     // Initialize Three.js scene
     const { renderer } = await initScene({ antialias });
     perfRecorder?.watchRenderer(renderer, getRendererType());
+    onGraphicsLost(renderer, showGraphicsLostNotice);
 
     // Apply saved settings before the first tiles load
     applySettings(settings);

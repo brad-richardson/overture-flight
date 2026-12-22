@@ -434,6 +434,7 @@ function pointToLineDistance(lng: number, lat: number, line: number[][]): number
 const LAYER_PRIORITY: Record<string, number> = {
   'building': 100,
   'transportation': 80,
+  'segment': 80,
   'water': 40,
   'land_use': 30,
   'land_cover': 20,
@@ -454,7 +455,7 @@ function getRelevantTileKeys(lng: number, lat: number): string[] {
   const [tileX, tileY] = lngLatToTile(lng, lat, zoom);
 
   const keys: string[] = [];
-  const prefixes = ['base', 'buildings'];
+  const prefixes = ['ground', 'base', 'buildings'];
 
   // Check clicked tile and immediate neighbors (handles tolerance at tile edges)
   for (const { x, y } of getWrappedTileNeighborhood(tileX, tileY, zoom, 1)) {
@@ -479,7 +480,7 @@ export function findFeaturesAtLocation(
   lat: number,
   tolerance: number = 0.0001 // ~11m at equator
 ): StoredFeature[] {
-  const results: StoredFeature[] = [];
+  const found: StoredFeature[] = [];
 
   // Only search tiles that could contain features at this location
   const relevantKeys = getRelevantTileKeys(lng, lat);
@@ -509,7 +510,7 @@ export function findFeaturesAtLocation(
           ? pointInOrNearPolygon(lng, lat, coords, tolerance)
           : pointInPolygonWithHoles(lng, lat, coords);
         if (isMatch) {
-          results.push(feature);
+          found.push(feature);
         }
       } else if (feature.type === 'MultiPolygon') {
         for (const polygon of feature.coordinates as number[][][][]) {
@@ -517,26 +518,35 @@ export function findFeaturesAtLocation(
             ? pointInOrNearPolygon(lng, lat, polygon, tolerance)
             : pointInPolygonWithHoles(lng, lat, polygon);
           if (isMatch) {
-            results.push(feature);
+            found.push(feature);
             break;
           }
         }
       } else if (feature.type === 'LineString') {
         const dist = pointToLineDistance(lng, lat, feature.coordinates as number[][]);
         if (dist < tolerance) {
-          results.push(feature);
+          found.push(feature);
         }
       } else if (feature.type === 'MultiLineString') {
         for (const line of feature.coordinates as number[][][]) {
           const dist = pointToLineDistance(lng, lat, line);
           if (dist < tolerance) {
-            results.push(feature);
+            found.push(feature);
             break;
           }
         }
       }
     }
   }
+
+  // Something large, like a river, is in many tiles. List it once.
+  const seen = new Set<unknown>();
+  const results = found.filter(({ properties: { id } }) => {
+    if (id === undefined) return true;
+    const isNew = !seen.has(id);
+    seen.add(id);
+    return isNew;
+  });
 
   // Sort by layer priority (buildings first, background layers last)
   results.sort((a, b) => {

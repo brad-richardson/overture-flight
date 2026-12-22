@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
-import { loadBuildingTileSource, tileToWorldBounds } from './tile-manager.js';
+import { lngLatToTile, loadBuildingTileSource, tileToWorldBounds } from './tile-manager.js';
 import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
 import { has3dBridges } from './road-detail.js';
 import { getBuildingAtlas } from './building-atlas.js';
@@ -10,6 +10,7 @@ import { freeVertexArraysOnceDrawn } from './free-vertex-arrays.js';
 import { getTileSemaphore, TilePriority } from './semaphore.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
 import { getBuildingGeometryWorkerPool } from './workers/index.js';
+import { showNoBuildingsNotice } from './ui.js';
 import type {
   BuildingGeometryBuffers,
   ElevationConfig,
@@ -170,14 +171,24 @@ export async function createBuildingsForTile(
   const loadOrigin = getSceneOriginForWorker();
   loadingBuildingTiles.set(tileKey, loadEpoch);
 
+  // Starting the workers can take long. Wait before taking a permit, because the ground needs those too.
+  if (WORKERS.BUILDING_GEOMETRY_ENABLED && !await getBuildingGeometryWorkerPool().isWorkerSupported()) {
+    // Also false after a teleport stopped the workers, but then this tile isn't wanted any more.
+    if (isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) showNoBuildingsNotice();
+    finishBuildingLoad(tileKey, loadEpoch);
+    return null;
+  }
+
   // Use semaphore to limit concurrent tile processing (maintains 60fps)
-  // Buildings have lowest priority - ground tiles load first
+  // Ground tiles load first, except that the buildings around the plane don't wait for all of them
   const semaphore = getTileSemaphore();
+  const [hereX, hereY] = lngLatToTile(viewer.lng, viewer.lat, tileZ);
+  const isHere = tileX === hereX && tileY === hereY;
   try {
     if (semaphore) {
       return await semaphore.run(
         () => createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin),
-        TilePriority.BUILDINGS
+        isHere ? TilePriority.BUILDINGS_HERE : TilePriority.BUILDINGS
       );
     }
     return await createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin);

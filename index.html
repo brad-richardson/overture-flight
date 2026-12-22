@@ -508,6 +508,41 @@
       display: none;
     }
 
+    #reload-notice {
+      position: fixed;
+      top: 40%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 1500;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: max-content;
+      max-width: calc(100vw - 40px);
+      padding: 10px 10px 10px 16px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.8);
+      color: white;
+      font-size: 14px;
+    }
+
+    #reload-notice button {
+      min-height: 40px;
+      padding: 8px 16px;
+      border: 0;
+      border-radius: 6px;
+      background: white;
+      color: black;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    #reload-notice button:last-child {
+      padding: 8px;
+      background: none;
+      color: inherit;
+    }
+
     /* Mobile controls - Joystick */
     #joystick-container {
       position: fixed;
