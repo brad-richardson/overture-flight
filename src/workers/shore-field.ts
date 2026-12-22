@@ -59,6 +59,8 @@ const MIN_BUILT = 0.1;
 const MIN_GAP = 0.4;
 /** Edges closer than this are the same one. */
 const SAME = 0.02;
+/** Narrow pieces whose middles are this close belong together. */
+const JOINT = 0.6;
 
 const CELL = 8;
 /** With more edges than this in a cell, all of them count as shores. Looking at each would take seconds. */
@@ -81,11 +83,20 @@ interface Shore {
   isLake: boolean;
 }
 
+/** Something too narrow to draw next to an edge */
+interface Skipped {
+  /** How wide it is on the side that the normal points to, and on the other */
+  ahead: number;
+  behind: number;
+  /** Whether there is water around it */
+  isInWater: boolean;
+}
+
 /** Edges by the row of pixels and by the cell that they cross, to find out quickly what a point is in. */
 class Outlines {
   readonly edges: Edge[] = [];
-  /** Pixels in water or land that is too narrow to draw. They count as what is around it. */
-  readonly leftOut = new Set<number>();
+  /** Pixels in water or land that is too narrow to draw, and whether there is water around it */
+  readonly leftOut = new Map<number, boolean>();
   private readonly rows: Edge[][];
   private readonly across: number;
   private readonly cells: Edge[][];
@@ -187,8 +198,8 @@ class Outlines {
    * is not on a shore, or on that of something too narrow to draw. The widths of
    * the latter come in `skipped`: on the side of the normal, and on the other.
    */
-  getShore(x: number, y: number, nx: number, ny: number, skipped: [number, number]): Shore | null {
-    skipped[0] = skipped[1] = 0;
+  getShore(x: number, y: number, nx: number, ny: number, skipped: Skipped): Shore | null {
+    skipped.ahead = skipped.behind = 0;
     const row = Math.floor((y + MARGIN) / CELL);
     const column = Math.floor((x + MARGIN) / CELL);
     const cell = row * this.across + column;
@@ -243,11 +254,14 @@ class Outlines {
       if (narrowest < 0) break;
       const [from, to] = changes.splice(narrowest, 2);
       built.splice(narrowest + 1, 2);
-      if (Math.abs(from) < SAME) skipped[0] = to;
-      if (Math.abs(to) < SAME) skipped[1] = -from;
+      if (Math.abs(from) < SAME) skipped.ahead = to;
+      if (Math.abs(to) < SAME) skipped.behind = -from;
     }
     const own = changes.findIndex(at => Math.abs(at) < SAME);
-    if (own < 0) return null;
+    if (own < 0) {
+      skipped.isInWater = isWetFirst !== (changes.filter(at => at < 0).length % 2 === 1);
+      return null;
+    }
     const ahead = (changes[own + 1] ?? Infinity) - changes[own];
     const behind = changes[own] - (changes[own - 1] ?? -Infinity);
     return isWetAfter(own)
@@ -315,7 +329,9 @@ export function addShores(
   fillWater(field, distances, size, outlines);
   // Land comes last, since there is mostly less of it between two pieces of water.
   for (const isWater of [true, false]) {
-    for (const ridge of ridges) if (ridge.isWater === isWater) drawRidge(field, size, ridge);
+    const same = ridges.filter(ridge => ridge.isWater === isWater);
+    const nearby = groupByPixel(same);
+    for (const ridge of same) drawRidge(field, size, ridge, nearby);
   }
 }
 
@@ -336,14 +352,14 @@ function addShoreDistance(
   const length = Math.hypot(dx, dy);
   const nx = -dy / length;
   const ny = dx / length;
-  const skipped: [number, number] = [0, 0];
+  const skipped: Skipped = { ahead: 0, behind: 0, isInWater: false };
 
   const addPiece = (from: number, to: number): void => {
     const x = ax + dx * ((from + to) / 2);
     const y = ay + dy * ((from + to) / 2);
     if (Math.min(x, y) <= 1 - MARGIN || Math.max(x, y) >= size + MARGIN - 1) return;
     const shore = outlines.getShore(x, y, nx, ny, skipped);
-    const isNarrow = shore ? Math.min(shore.water, shore.land) < MIN_WIDTH : Math.max(...skipped) > SAME;
+    const isNarrow = shore ? Math.min(shore.water, shore.land) < MIN_WIDTH : Math.max(skipped.ahead, skipped.behind) > SAME;
     if (isNarrow && (to - from) * length > NARROW_PIECE * 1.01) {
       const parts = Math.ceil(((to - from) * length) / NARROW_PIECE);
       for (let i = 0; i < parts; i++) addPiece(from + ((to - from) * i) / parts, from + ((to - from) * (i + 1)) / parts);
@@ -378,7 +394,7 @@ function addShoreDistance(
 function leaveOut(
   { leftOut }: Outlines, size: number,
   ax: number, ay: number, bx: number, by: number,
-  nx: number, ny: number, [ahead, behind]: [number, number]
+  nx: number, ny: number, { ahead, behind, isInWater }: Skipped
 ): void {
   const width = Math.max(ahead, behind);
   const length = Math.hypot(bx - ax, by - ay);
@@ -390,13 +406,60 @@ function leaveOut(
     for (let x = minX; x <= maxX; x++) {
       const across = (x - ax) * nx + (y - ay) * ny;
       const along = (x - ax) * ny - (y - ay) * nx;
-      if (along >= 0 && along <= length && across >= -behind && across <= ahead) leftOut.add(y * size + x);
+      if (along >= 0 && along <= length && across >= -behind && across <= ahead) leftOut.set(y * size + x, isInWater);
     }
   }
 }
 
-/** Raise or lower the field along narrow water or land, so that it is MIN_WIDTH wide. */
-function drawRidge(field: Uint8Array, size: number, { ax, ay, bx, by, isWater, isLake }: Ridge): void {
+const getPixelKey = (x: number, y: number): number => Math.floor(y) * 4096 + Math.floor(x);
+
+/** Ridges by the pixels that they come within JOINT of */
+function groupByPixel(ridges: readonly Ridge[]): Map<number, Ridge[]> {
+  const nearby = new Map<number, Ridge[]>();
+  for (const ridge of ridges) {
+    const { ax, ay, bx, by } = ridge;
+    for (let y = Math.floor(Math.min(ay, by) - JOINT); y <= Math.max(ay, by) + JOINT; y++) {
+      for (let x = Math.floor(Math.min(ax, bx) - JOINT); x <= Math.max(ax, bx) + JOINT; x++) {
+        const key = getPixelKey(x, y);
+        const list = nearby.get(key);
+        if (list) list.push(ridge);
+        else nearby.set(key, [ridge]);
+      }
+    }
+  }
+  return nearby;
+}
+
+/**
+ * How far the ridges that meet the end of this one at b go on past it, or to a side.
+ * What closes off the end of a ditch also goes a little to the side.
+ */
+function getRest({ ax, ay, bx, by }: Ridge, nearby: ReadonlyMap<number, Ridge[]>): number {
+  const length = Math.hypot(bx - ax, by - ay);
+  let most = 0;
+  for (const other of nearby.get(getPixelKey(bx, by)) ?? []) {
+    const dx = other.bx - other.ax;
+    const dy = other.by - other.ay;
+    const t = Math.max(0, Math.min(1, ((bx - other.ax) * dx + (by - other.ay) * dy) / (dx * dx + dy * dy)));
+    if (Math.hypot(other.ax + t * dx - bx, other.ay + t * dy - by) > JOINT) continue;
+    for (const [x, y] of [[other.ax, other.ay], [other.bx, other.by]]) {
+      const past = ((x - bx) * (bx - ax) + (y - by) * (by - ay)) / length;
+      const aside = Math.abs((x - bx) * (by - ay) - (y - by) * (bx - ax)) / length;
+      most = Math.max(most, past, aside - 0.8);
+    }
+  }
+  return most;
+}
+
+/**
+ * Raise or lower the field along narrow water or land, so that it is MIN_WIDTH wide.
+ * Its ends are round where it goes on, so that bends have no gaps, and flat elsewhere.
+ */
+function drawRidge(field: Uint8Array, size: number, ridge: Ridge, nearby: ReadonlyMap<number, Ridge[]>): void {
+  const { ax, ay, bx, by, isWater, isLake } = ridge;
+  // Where the rest is short, the ridge may be a bit longer than it. A round end is MIN_HALF_WIDTH long.
+  const afterEnd = 0.05 + 3 * getRest(ridge, nearby);
+  const beforeStart = 0.05 + 3 * getRest({ ...ridge, ax: bx, ay: by, bx: ax, by: ay }, nearby);
   // Rounded off like narrow roads
   const rounding = getRounding(MIN_HALF_WIDTH) ** 2;
   const height = Math.sqrt(MIN_HALF_WIDTH ** 2 + rounding);
@@ -404,11 +467,14 @@ function drawRidge(field: Uint8Array, size: number, { ax, ay, bx, by, isWater, i
   const dx = bx - ax;
   const dy = by - ay;
   const lengthSquared = dx * dx + dy * dy;
+  const length = Math.sqrt(lengthSquared);
   const maxX = Math.min(size - 1, Math.floor(Math.max(ax, bx) + reach));
   const maxY = Math.min(size - 1, Math.floor(Math.max(ay, by) + reach));
   for (let y = Math.max(0, Math.ceil(Math.min(ay, by) - reach)); y <= maxY; y++) {
     for (let x = Math.max(0, Math.ceil(Math.min(ax, bx) - reach)); x <= maxX; x++) {
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lengthSquared));
+      const along = ((x - ax) * dx + (y - ay) * dy) / lengthSquared;
+      if (-along * length > beforeStart || (along - 1) * length > afterEnd) continue;
+      const t = Math.max(0, Math.min(1, along));
       const ox = x - ax - t * dx;
       const oy = y - ay - t * dy;
       const inside = (height - Math.sqrt(ox * ox + oy * oy + rounding)) * SCALE;
@@ -489,7 +555,7 @@ function fillWater(field: Uint8Array, distances: Uint8Array, size: number, outli
 
 /** Fill pixels in a row that are all in the same outlines. */
 function fillRow(
-  field: Uint8Array, distances: Uint8Array, leftOut: ReadonlySet<number>,
+  field: Uint8Array, distances: Uint8Array, leftOut: ReadonlyMap<number, boolean>,
   start: number, end: number,
   isInWater: boolean, isLake: boolean, isBuilt: boolean
 ): void {
@@ -500,7 +566,7 @@ function fillRow(
     const closeness = distances[pixel];
     // Most of a tile is land far from any water.
     if (canSkip && closeness === 0) continue;
-    const isWater = isAnyLeftOut && leftOut.has(pixel) ? !isInWater : isInWater;
+    const isWater = isAnyLeftOut ? leftOut.get(pixel) ?? isInWater : isInWater;
     const index = pixel * ROAD_FIELD_CHANNELS;
     const value = isWater ? Math.min(255, EDGE_BYTE + 255 - closeness) : Math.max(0, EDGE_BYTE - 255 + closeness);
     // Streams are there already, and stop at what is built on them.
