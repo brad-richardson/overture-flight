@@ -259,7 +259,7 @@ async function createBuildingsForTileInner(
             return null;
           }
 
-          registerBuildingsForPicking(tileX, tileY, tileZ, tileKey);
+          registerBuildingsForPicking(tileX, tileY, tileZ, tileKey, source);
           scene.add(group);
           registerBuildingColliders(tileKey, result.colliders);
           refreshSunShadow();
