@@ -8,6 +8,7 @@ import {
   FACADE_WIDTH,
   type FacadeName,
 } from './facade-layout.js';
+import { buildFacadeMips } from './facade-mips.js';
 
 /**
  * Draws the shared facade texture. It is multiplied by each building's own
@@ -232,6 +233,9 @@ function drawAtlas(): THREE.Texture {
 
   const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const texture = createAtlasTexture(data, canvas.width, canvas.height);
+  const { image } = texture;
+  texture.mipmaps = buildFacadeMips(image.data as Uint8Array, image.width, image.height);
+  texture.generateMipmaps = false;
   texture.wrapS = THREE.RepeatWrapping;
   texture.anisotropy = 4;
   return texture;
