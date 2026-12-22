@@ -1,0 +1,117 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
+
+const TRIANGLE = () => ({
+  positions: new Float32Array(9),
+  normals: new Int8Array(12),
+  colors: new Uint8Array(12),
+  uvs: new Float32Array(6),
+  indices: new Uint32Array([0, 1, 2]),
+});
+
+vi.mock('../src/scene.js', async () => {
+  const THREE = await import('three');
+  const scene = new THREE.Scene();
+  return {
+    getScene: () => scene,
+    getSceneOriginForWorker: () => ({ lng: 0, lat: 0 }),
+    geoToWorld: (lng: number, lat: number, alt: number) => ({ x: lng, y: alt, z: -lat }),
+    refreshSunShadow: () => {},
+  };
+});
+
+const footprint = {
+  type: 'Polygon',
+  coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]]],
+  properties: { height: 200 },
+  layer: 'building',
+};
+
+vi.mock('../src/tile-manager.js', () => ({
+  loadBuildingTile: async () => [footprint],
+  lngLatToTile: () => [8192, 8192],
+  tileToWorldBounds: () => ({ minX: 0, maxX: 100, minZ: 0, maxZ: 100 }),
+}));
+
+vi.mock('../src/workers/index.js', () => ({
+  getBuildingGeometryWorkerPool: () => ({
+    isWorkerSupported: async () => true,
+    createBuildingGeometry: async () => ({ geometry: TRIANGLE(), colliders: [] }),
+  }),
+  getTreeProcessingWorkerPool: () => ({
+    processTrees: async () => ({
+      trees: [
+        { lng: 0, lat: 0, height: 8, leafType: 'needleleaved' },
+        { lng: 0, lat: 0, height: 8, leafType: 'broadleaved' },
+      ],
+    }),
+  }),
+}));
+
+// Painting the facades needs a canvas
+vi.mock('../src/building-atlas.js', () => ({ getBuildingAtlas: () => null }));
+
+vi.mock('../src/overture-sources.js', () => ({
+  getOvertureSources: () => ({ base: '', buildings: '', transportation: '' }),
+}));
+
+vi.mock('../src/constants.js', async (original) => {
+  const constants = await original<typeof import('../src/constants.js')>();
+  return { ...constants, FAR_BUILDINGS: { ...constants.FAR_BUILDINGS, TILE_RADIUS: 2 } };
+});
+
+import { getScene } from '../src/scene.js';
+import { createBuildingsForTile, removeBuildingsGroup } from '../src/buildings.js';
+import { clearFarBuildings, updateFarBuildings } from '../src/far-buildings.js';
+import { createTreesForTile, removeTreesGroup } from '../src/tree-layer.js';
+
+function meshesIn(root: THREE.Object3D): THREE.Mesh[] {
+  const meshes: THREE.Mesh[] = [];
+  root.traverse(child => {
+    if ((child as THREE.Mesh).isMesh) meshes.push(child as THREE.Mesh);
+  });
+  return meshes;
+}
+
+/** three lets go of a mesh, and its arrays, only when the mesh or its material is disposed. */
+function countReleased(meshes: THREE.Mesh[]): () => number {
+  const released = new Set<THREE.Mesh>();
+  for (const mesh of meshes) {
+    mesh.addEventListener('dispose', () => released.add(mesh));
+    for (const material of [mesh.material].flat()) material.addEventListener('dispose', () => released.add(mesh));
+  }
+  return () => released.size;
+}
+
+describe('removing a tile releases its meshes', () => {
+  beforeEach(() => getScene()!.clear());
+
+  it('releases buildings', async () => {
+    const group = await createBuildingsForTile(8192, 8192, 14, { lng: 0, lat: 0 });
+    const meshes = meshesIn(group!);
+    const released = countReleased(meshes);
+    expect(meshes.length).toBeGreaterThan(0);
+
+    removeBuildingsGroup(group!);
+    expect(released()).toBe(meshes.length);
+  });
+
+  it('releases distant buildings', async () => {
+    updateFarBuildings(0, 0, 0, () => false);
+    await vi.waitFor(() => expect(meshesIn(getScene()!)).toHaveLength(1));
+    const released = countReleased(meshesIn(getScene()!));
+
+    clearFarBuildings();
+    expect(released()).toBe(1);
+  });
+
+  it('releases trees', async () => {
+    const group = await createTreesForTile(8192, 8192, 14);
+    const meshes = meshesIn(group!);
+    const released = countReleased(meshes);
+    expect(meshes).toHaveLength(4);
+
+    removeTreesGroup(group!);
+    expect(released()).toBe(4);
+  });
+});
