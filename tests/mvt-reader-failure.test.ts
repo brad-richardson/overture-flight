@@ -59,7 +59,8 @@ describe('when the worker that reads map tiles fails', () => {
     fails = 'never';
     const features = read();
     await vi.advanceTimersByTimeAsync(100);
+    const outcome = expect(features).rejects.toThrow('Stopped');
     resetMVTWorkerPool();
-    expect(await features).toEqual([]);
+    await outcome;
   });
 });

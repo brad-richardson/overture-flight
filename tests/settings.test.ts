@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { CONTROL_SENSITIVITY, DEFAULT_SETTINGS, parseSettings, wantsAntialias } from '../src/settings.js';
+import { chooseRoadDetail, setRoadDetail } from '../src/road-detail.js';
+import {
+  CONTROL_SENSITIVITY, DEFAULT_SETTINGS, GRAPHICS_PRESETS, parseSettings, wantsAntialias,
+} from '../src/settings.js';
 
 describe('settings validation', () => {
   it('uses defaults for anything unusable', () => {
@@ -35,5 +38,33 @@ describe('edge smoothing', () => {
     expect(wantsAntialias('low', '1')).toBe(true);
     expect(wantsAntialias('high', '0')).toBe(false);
     expect(wantsAntialias('high', 'yes')).toBe(true);
+  });
+});
+
+describe('road detail', () => {
+  it('raises streets only with edge smoothing, or their edges would crawl', () => {
+    for (const preset of Object.values(GRAPHICS_PRESETS)) {
+      expect(preset.roads === 'raised' && !preset.antialias).toBe(false);
+    }
+    expect(GRAPHICS_PRESETS[DEFAULT_SETTINGS.graphicsQuality].roads).toBe('raised');
+  });
+
+  it('paints bridges on Low, which needs no roads from other tiles', () => {
+    expect(GRAPHICS_PRESETS.low.roads).toBe('flat');
+  });
+
+  it('can be overridden in the address', () => {
+    expect(chooseRoadDetail('flat', 'raised')).toBe('raised');
+    expect(chooseRoadDetail('raised', 'flat')).toBe('flat');
+    expect(chooseRoadDetail('raised', null)).toBe('raised');
+    expect(chooseRoadDetail('flat', 'nonsense')).toBe('flat');
+  });
+
+  it('calls for a new world only when bridges change between painted and 3D', () => {
+    setRoadDetail('raised');
+    expect(setRoadDetail('bridges')).toBe(false);
+    expect(setRoadDetail('flat')).toBe(true);
+    expect(setRoadDetail('flat')).toBe(false);
+    expect(setRoadDetail('raised')).toBe(true);
   });
 });

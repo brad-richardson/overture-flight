@@ -1,5 +1,5 @@
 import earcut from 'earcut';
-import type { BuildingGeometryBuffers } from './types.js';
+import type { BuildingGeometryBuffers, ShapeBounds } from './types.js';
 import type { BuildingStyle } from '../building-style.js';
 import {
   FACADES,
@@ -101,6 +101,28 @@ export interface BuildingGeometryWriter {
   /** Returns false when the building has no volume to draw. */
   addBuilding(building: BuildingExtrusion): boolean;
   finish(): BuildingGeometryBuffers | null;
+}
+
+/** The same as three works out, so the main thread does not have to go through every vertex. */
+function measureShape(positions: Float32Array): ShapeBounds {
+  const min: ShapeBounds['min'] = [Infinity, Infinity, Infinity];
+  const max: ShapeBounds['max'] = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i++) {
+    const axis = i % 3;
+    if (positions[i] < min[axis]) min[axis] = positions[i];
+    if (positions[i] > max[axis]) max[axis] = positions[i];
+  }
+  const center: ShapeBounds['center'] = [
+    (min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5,
+  ];
+  let radiusSquared = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const dx = center[0] - positions[i];
+    const dy = center[1] - positions[i + 1];
+    const dz = center[2] - positions[i + 2];
+    radiusSquared = Math.max(radiusSquared, dx * dx + dy * dy + dz * dz);
+  }
+  return { min, max, center, radius: Math.sqrt(radiusSquared) };
 }
 
 /** Collects many buildings into one set of buffers. */
@@ -521,12 +543,14 @@ export function createBuildingGeometryWriter(): BuildingGeometryWriter {
 
     finish() {
       if (vertexCount === 0) return null;
+      const usedPositions = positions.slice(0, vertexCount * 3);
       return {
-        positions: positions.slice(0, vertexCount * 3),
+        positions: usedPositions,
         normals: normals.slice(0, vertexCount * 4),
         colors: colors.slice(0, vertexCount * 4),
         uvs: uvs.slice(0, vertexCount * 2),
         indices: indices.slice(0, indexCount),
+        bounds: measureShape(usedPositions),
       };
     },
   };

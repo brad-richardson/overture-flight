@@ -1,7 +1,17 @@
 import * as THREE from 'three';
+import { findBuildingInSight } from './collision.js';
 import { getScene, getCamera, getRenderer, worldToGeo } from './scene.js';
-import { loadBaseTile, loadTransportationTile, lngLatToTile, getTileZoom } from './tile-manager.js';
+import { isBuildingFeature, isUndergroundBuilding } from './building-materials.js';
+import {
+  loadBaseTile,
+  loadBuildingTile,
+  loadTransportationTile,
+  lngLatToTile,
+  getTileZoom,
+  type ParsedFeature,
+} from './tile-manager.js';
 import { getWrappedTileNeighborhood } from './tile-coordinates.js';
+import type { BuildingTileSource } from './workers/types.js';
 
 /**
  * Feature Picker Module
@@ -12,7 +22,8 @@ import { getWrappedTileNeighborhood } from './tile-coordinates.js';
  *
  * 1. Register tile coordinates when loading tiles (lazy - no feature fetch)
  * 2. When feature picking is enabled, load features for registered tiles
- * 3. Raycast to find 3D world click position
+ * 3. Raycast to find 3D world click position. Buildings are found by their
+ *    collision outlines, because their meshes keep no shape in JavaScript
  * 4. Convert to geographic coordinates
  * 5. Find features whose geometry contains/intersects that point
  */
@@ -45,9 +56,25 @@ const CLICK_THRESHOLD = 5; // pixels - max movement to consider a click vs drag
 
 // Lazy loading state
 // Tiles are registered during creation but features are only loaded when picking is enabled
-const registeredTiles = new Map<string, { x: number; y: number; z: number }>();
-const loadedTiles = new Set<string>();
+type FeatureLoader = (x: number, y: number, z: number) => Promise<ParsedFeature[]>;
+
+interface PickableTile {
+  x: number;
+  y: number;
+  z: number;
+  load: FeatureLoader;
+  state: 'waiting' | 'loading' | 'loaded' | 'failed';
+  /** Has not loaded since it last failed */
+  isTroubled?: boolean;
+}
+
+const registeredTiles = new Map<string, PickableTile>();
 let isLoadingFeatures = false;
+
+const FIRST_RETRY_PAUSE = 15_000;
+const LONGEST_RETRY_PAUSE = 240_000;
+let retryPause = FIRST_RETRY_PAUSE;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Layers that are rendered and should be pickable
 const RENDERED_LAYERS = ['land', 'land_use', 'land_cover', 'water', 'segment'];
@@ -134,13 +161,56 @@ export function clearAllFeatures(): void {
  * Register a tile for lazy feature loading
  * Called during tile creation - does NOT fetch features
  */
-export function registerTileForLazyPicking(x: number, y: number, z: number, key: string): void {
-  registeredTiles.set(key, { x, y, z });
+export function registerTileForLazyPicking(
+  x: number,
+  y: number,
+  z: number,
+  key: string
+): void {
+  registerTile(key, { x, y, z, load: loadGroundFeatures, state: 'waiting' });
+}
 
-  // If picking is already enabled, load features for this tile
-  if (isEnabled && !loadedTiles.has(key)) {
-    loadFeaturesForTile(key, x, y, z);
-  }
+/**
+ * Register a tile's buildings, which load when picking is enabled like the ground does.
+ * If it is enabled now, `downloaded` saves asking the server for the same tile again.
+ */
+export function registerBuildingsForPicking(
+  x: number,
+  y: number,
+  z: number,
+  key: string,
+  downloaded: BuildingTileSource
+): void {
+  registerTile(
+    key,
+    { x, y, z, load: loadBuildingFeatures, state: 'waiting' },
+    () => loadBuildingFeatures(x, y, z, downloaded)
+  );
+}
+
+/** `loadNow` is only for right away. It is not kept, as it may hold on to a lot of data. */
+function registerTile(key: string, tile: PickableTile, loadNow?: FeatureLoader): void {
+  if (registeredTiles.get(key)?.state === 'loaded') tile.state = 'loaded';
+  registeredTiles.set(key, tile);
+  if (isEnabled) void loadFeaturesForTile(key, loadNow);
+}
+
+async function loadGroundFeatures(x: number, y: number, z: number): Promise<ParsedFeature[]> {
+  const [baseFeatures, transportFeatures] = await Promise.all([
+    loadBaseTile(x, y, z),
+    loadTransportationTile(x, y, z),
+  ]);
+  return [...baseFeatures, ...transportFeatures].filter(f => RENDERED_LAYERS.includes(f.layer || ''));
+}
+
+async function loadBuildingFeatures(
+  x: number,
+  y: number,
+  z: number,
+  downloaded?: BuildingTileSource
+): Promise<ParsedFeature[]> {
+  const features = await loadBuildingTile(x, y, z, downloaded);
+  return features.filter(f => isBuildingFeature(f) && !isUndergroundBuilding(f));
 }
 
 /**
@@ -148,26 +218,21 @@ export function registerTileForLazyPicking(x: number, y: number, z: number, key:
  */
 export function unregisterTileForLazyPicking(key: string): void {
   registeredTiles.delete(key);
-  loadedTiles.delete(key);
   featuresByTile.delete(key);
 }
 
 /**
- * Load features for a single tile
+ * Load features for a single tile. If that fails, it is tried again later.
  */
-async function loadFeaturesForTile(key: string, x: number, y: number, z: number): Promise<void> {
-  if (loadedTiles.has(key)) return;
+async function loadFeaturesForTile(key: string, load?: FeatureLoader): Promise<void> {
+  const tile = registeredTiles.get(key);
+  if (!tile || tile.state !== 'waiting') return;
+  tile.state = 'loading';
 
   try {
-    const [baseFeatures, transportFeatures] = await Promise.all([
-      loadBaseTile(x, y, z),
-      loadTransportationTile(x, y, z),
-    ]);
+    const features = await (load ?? tile.load)(tile.x, tile.y, tile.z);
 
-    // Filter to only pickable layers and convert to StoredFeature format
-    const allFeatures = [...baseFeatures, ...transportFeatures];
-    const storedFeatures: StoredFeature[] = allFeatures
-      .filter(f => RENDERED_LAYERS.includes(f.layer || ''))
+    const storedFeatures: StoredFeature[] = features
       .filter(f => f.type === 'Polygon' || f.type === 'MultiPolygon' ||
                    f.type === 'LineString' || f.type === 'MultiLineString')
       .map(f => ({
@@ -180,15 +245,36 @@ async function loadFeaturesForTile(key: string, x: number, y: number, z: number)
       }));
 
     // Check if tile was unregistered during async fetch (race condition)
-    if (!registeredTiles.has(key)) {
+    if (registeredTiles.get(key) !== tile) {
       return; // Tile was unloaded, discard results
     }
 
     storeFeatures(key, storedFeatures);
-    loadedTiles.add(key);
+    tile.state = 'loaded';
+    tile.isTroubled = false;
+    // Data that was already here says nothing about the servers
+    if (!load && ![...registeredTiles.values()].some(other => other.isTroubled)) {
+      retryPause = FIRST_RETRY_PAUSE;
+    }
   } catch (error) {
     console.warn(`[FeaturePicker] Failed to load features for tile ${key}:`, error);
+    tile.state = 'failed';
+    tile.isTroubled = true;
+    retryFailedTilesLater();
   }
+}
+
+/** One pause for all failed tiles, longer each time, because the servers limit requests. */
+function retryFailedTilesLater(): void {
+  if (retryTimer !== null) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    for (const tile of registeredTiles.values()) {
+      if (tile.state === 'failed') tile.state = 'waiting';
+    }
+    void loadFeaturesForRegisteredTiles();
+  }, retryPause);
+  retryPause = Math.min(retryPause * 2, LONGEST_RETRY_PAUSE);
 }
 
 /**
@@ -200,25 +286,16 @@ async function loadFeaturesForRegisteredTiles(): Promise<void> {
   isLoadingFeatures = true;
 
   try {
-    const tilesToLoad = [...registeredTiles.entries()]
-      .filter(([key]) => !loadedTiles.has(key));
-
-    if (tilesToLoad.length === 0) {
-      return;
-    }
-
-    console.log(`[FeaturePicker] Loading features for ${tilesToLoad.length} tiles...`);
-
-    // Load tiles in parallel (but limit concurrency to avoid flooding)
+    // Look again after every batch: tiles come and go, and picking may be
+    // turned off and on, while the previous one loads.
     const BATCH_SIZE = 4;
-    for (let i = 0; i < tilesToLoad.length; i += BATCH_SIZE) {
-      const batch = tilesToLoad.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        batch.map(([key, { x, y, z }]) => loadFeaturesForTile(key, x, y, z))
-      );
+    while (isEnabled) {
+      const batch = [...registeredTiles.keys()]
+        .filter(key => registeredTiles.get(key)?.state === 'waiting')
+        .slice(0, BATCH_SIZE);
+      if (batch.length === 0) return;
+      await Promise.all(batch.map(key => loadFeaturesForTile(key)));
     }
-
-    console.log(`[FeaturePicker] Loaded features for ${tilesToLoad.length} tiles`);
   } finally {
     isLoadingFeatures = false;
   }
@@ -487,6 +564,16 @@ export function findFeaturesAtLocation(
   return results;
 }
 
+/** The nearest thing along the ray: a building, or anything else in the scene. */
+export function findClickedPoint(ray: THREE.Raycaster, scene: THREE.Scene, far: number): THREE.Vector3 | null {
+  const { origin, direction } = ray.ray;
+  const other = ray.intersectObjects(scene.children, true)[0]?.point ?? null;
+  const hit = findBuildingInSight(origin, origin.clone().addScaledVector(direction, far));
+  if (!hit) return other;
+  const building = new THREE.Vector3(hit.x, hit.y, hit.z);
+  return other && other.distanceTo(origin) < building.distanceTo(origin) ? other : building;
+}
+
 /**
  * Handle mouse/touch start
  */
@@ -550,14 +637,9 @@ function handlePointerUp(event: MouseEvent | TouchEvent): void {
   // Cast ray
   raycaster.setFromCamera(mouse, camera);
 
-  // Intersect with all objects in the scene
-  const intersects = raycaster.intersectObjects(scene.children, true);
+  const worldPos = findClickedPoint(raycaster, scene, camera.far);
 
-  if (intersects.length > 0) {
-    // Get the closest intersection point
-    const intersection = intersects[0];
-    const worldPos = intersection.point;
-
+  if (worldPos) {
     // Convert world position to geographic coordinates
     const geo = worldToGeo(worldPos.x, worldPos.y, worldPos.z);
 

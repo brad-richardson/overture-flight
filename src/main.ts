@@ -48,6 +48,7 @@ import { DEFAULT_LOCATION, ELEVATION, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPA
 import { initializeOvertureSources } from './overture-sources.js';
 import { getLoadingGate } from './loading-gate.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
+import { setRoadDetail } from './road-detail.js';
 import { GRAPHICS_PRESETS, loadSettings, wantsAntialias, type Settings } from './settings.js';
 import { FrameStats } from './frame-stats.js';
 import { createCopyButton, PerfRecorder } from './perf-recorder.js';
@@ -220,10 +221,17 @@ function applySettings(next: Settings): void {
   const graphics = GRAPHICS_PRESETS[settings.graphicsQuality];
   setControlSensitivity(settings.controlSensitivity);
   setShadowsEnabled(graphics.shadows);
+  const isWorldOutdated = setRoadDetail(graphics.roads);
   updateBasePixelRatio();
   if (!graphics.expandedTerrain) {
     unloadExpandedTiles();
     clearFarBuildings();
+  }
+  // A teleport in progress has already cleared the world.
+  if (isWorldOutdated && teleportInFlightGeneration === null
+    && (tileMeshes.size > 0 || tileLifecycle.outstandingCount > 0)) {
+    const { lng, lat } = getPlaneState();
+    rebuildWorld(lng, lat);
   }
 }
 
@@ -374,6 +382,21 @@ function clearOriginDependentWorld(): void {
   clearAllFeatures();
 }
 
+/** Drop everything loaded, and let it load again around a new local origin. */
+function rebuildWorld(lng: number, lat: number): void {
+  cancelWorkerTasksForWorldChange();
+  invalidateBuildingLoads();
+  tileLifecycle.invalidate({ retainClaims: true });
+  resetCollisionSweep();
+  setOrigin(lng, lat);
+  clearOriginDependentWorld();
+  resetCollisionSweep();
+
+  // Let the normal coordinator refill immediately around unchanged geo state.
+  lastTileUpdateTime = Number.NEGATIVE_INFINITY;
+  lastTileCleanupTime = Number.NEGATIVE_INFINITY;
+}
+
 /**
  * Recenter local render coordinates without changing or publishing plane state.
  * This is synchronous so no frame can observe a new origin with old colliders.
@@ -390,17 +413,7 @@ function maybeRebaseLocalOrigin(planeState: PlaneState): boolean {
 
   isOriginRebaseInProgress = true;
   try {
-    cancelWorkerTasksForWorldChange();
-    invalidateBuildingLoads();
-    tileLifecycle.invalidate({ retainClaims: true });
-    resetCollisionSweep();
-    setOrigin(planeState.lng, planeState.lat);
-    clearOriginDependentWorld();
-    resetCollisionSweep();
-
-    // Let the normal coordinator refill immediately around unchanged geo state.
-    lastTileUpdateTime = Number.NEGATIVE_INFINITY;
-    lastTileCleanupTime = Number.NEGATIVE_INFINITY;
+    rebuildWorld(planeState.lng, planeState.lat);
     return true;
   } finally {
     isOriginRebaseInProgress = false;

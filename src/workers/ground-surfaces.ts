@@ -142,6 +142,19 @@ export function getSurface(layer: string, properties: Record<string, unknown>): 
   return Object.hasOwn(table, subtype) ? table[subtype] : null;
 }
 
+/**
+ * The features to paint on a tile. Everything mapped about bridges is decoded for
+ * the 3D ones, but only their outlines are for painting, and only without 3D.
+ */
+export function selectPainted<T extends { layer?: string; properties: Record<string, unknown> }>(
+  features: readonly T[],
+  omitBridges: boolean
+): T[] {
+  return features.filter(({ layer, properties }) => layer !== 'infrastructure'
+    || text(properties.subtype) !== 'bridge'
+    || (!omitBridges && isPaintedInfrastructure(properties)));
+}
+
 /** Infrastructure polygons worth decoding for the ground. */
 export function isPaintedInfrastructure(properties: Record<string, unknown>): boolean {
   return Object.hasOwn(INFRASTRUCTURE, text(properties.class));

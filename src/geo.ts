@@ -84,3 +84,20 @@ export function shouldRebaseLocalOrigin(
   const distanceMeters = horizontalGeoDistanceMeters(origin, position);
   return Number.isFinite(distanceMeters) && distanceMeters >= thresholdMeters;
 }
+
+/**
+ * Convert lng/lat to tile coordinates
+ */
+export function lngLatToTile(lng: number, lat: number, zoom: number): [number, number] {
+  const n = Math.pow(2, zoom);
+  const normalizedLng = normalizeLongitude(lng);
+  const rawX = Math.floor((normalizedLng + 180) / 360 * n);
+  const x = ((rawX % n) + n) % n;
+  // Web Mercator is finite only within this latitude range. Clamping keeps
+  // callers at the poles from producing infinite/out-of-world tile rows.
+  const mercatorLat = clampMercatorLatitude(lat);
+  const latRad = mercatorLat * Math.PI / 180;
+  const rawY = Math.floor((1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2 * n);
+  const y = Math.max(0, Math.min(n - 1, rawY));
+  return [x, y];
+}

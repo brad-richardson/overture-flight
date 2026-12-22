@@ -14,12 +14,15 @@ vi.mock('../src/scene.js', () => ({
   }),
 }));
 
+import { packColliders } from '../src/building-colliders.js';
 import {
   checkCollisionDetailed,
   clearBuildingColliders,
   registerBuildingColliders,
   resetCollisionSweep,
   segmentIntersectsAABB,
+  segmentIntersectsBuilding,
+  unregisterBuildingColliders,
 } from '../src/collision.js';
 
 const SEGMENT_EPSILON = 1e-9;
@@ -161,10 +164,10 @@ describe('collision hot path equivalence', () => {
   it('preserves first-hit ordering across spatial cells', () => {
     // Registration order favors the later cell, but traversal order has always
     // encountered and returned the earlier cell first.
-    registerBuildingColliders('ordering', [
+    registerBuildingColliders('ordering', packColliders([
       rectangle(260, 0, 270, 10, 30),
       rectangle(10, 0, 20, 10, 40),
-    ]);
+    ]));
 
     expect(checkCollisionDetailed(planeState(0, 5, 10)).collided).toBe(false);
     expect(checkCollisionDetailed(planeState(300, 5, 10))).toMatchObject({
@@ -172,5 +175,39 @@ describe('collision hot path equivalence', () => {
       type: 'building',
       height: 40,
     });
+  });
+
+  it('finds the same crashes as trying every building of every tile', () => {
+    const random = randomValues(6_000);
+    const next = () => random.pop()!;
+    // Four tiles that meet at 0,0 and reach a little into each other
+    const tiles = [[-600, -600], [0, -600], [-600, 0], [0, 0]].map(([x, z]) =>
+      Array.from({ length: 150 }, () => {
+        const minX = x + next() * 600;
+        const minZ = z + next() * 600;
+        const size = 5 + next() * 60;
+        const building = rectangle(minX, minZ, minX + size, minZ + size, next() * 100);
+        const inner = (offset: number) => [minX + size * offset, minZ + size * offset];
+        building.holes = [[...inner(0.3), minX + size * 0.7, minZ + size * 0.3, ...inner(0.7)]];
+        return building;
+      })
+    );
+    tiles.forEach((tile, i) => registerBuildingColliders(`tile-${i}`, packColliders(tile)));
+    unregisterBuildingColliders('tile-2');
+    const loaded = tiles.filter((_, i) => i !== 2).flat();
+
+    let hits = 0;
+    for (let i = 0; i < 500; i++) {
+      const start = { x: next() * 1300 - 650, y: next() * 100, z: next() * 1300 - 650 };
+      const end = { x: start.x + next() * 60 - 30, y: start.y, z: start.z + next() * 60 - 30 };
+      resetCollisionSweep();
+      const startsInside = checkCollisionDetailed(planeState(start.x, start.z, start.y)).collided;
+      const { collided } = checkCollisionDetailed(planeState(end.x, end.z, end.y));
+      expect(startsInside).toBe(loaded.some(b => segmentIntersectsBuilding(start, start, b)));
+      expect(collided).toBe(loaded.some(b => segmentIntersectsBuilding(start, end, b)));
+      if (collided) hits++;
+    }
+    expect(hits).toBeGreaterThan(20);
+    expect(hits).toBeLessThan(480);
   });
 });

@@ -26,6 +26,7 @@ function identityFor(
     roadFieldSize: 1024,
     includeNeighbors: true,
     includeTransportation: true,
+    omitBridges: true,
     renderVersion: GROUND_TEXTURE_RENDER_VERSION,
     ...overrides,
   };
@@ -56,6 +57,7 @@ describe('ground texture persistent cache identity', () => {
       { ...identity, roadFieldSize: 512 },
       { ...identity, includeNeighbors: false },
       { ...identity, includeTransportation: false },
+      { ...identity, omitBridges: false },
       { ...identity, renderVersion: identity.renderVersion + 1 },
     ];
 

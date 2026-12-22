@@ -76,6 +76,7 @@ These URL switches also work on the live site, before the `#`:
 - `?fps=1` shows the frame rate, the slowest recent frame and the renderer in use
 - `?perf=1` adds a button that copies a short performance report: frame times, memory, tiles and downloads. It holds no location, and nothing is sent anywhere. Reload the page to start counting again
 - `?aa=0` or `?aa=1` turns edge smoothing off or on, whatever the graphics quality
+- `?roads=flat`, `?roads=bridges` or `?roads=raised` paints all roads on the ground, builds only bridges in 3D, or raises streets too (by default, Low paints them and the others raise them)
 - `?webgpu=0` uses WebGL
 
 ### Production Build
@@ -123,7 +124,7 @@ src/
 │
 ├── workers/                   # Web worker thread pool
 │   ├── geometry.worker.ts     # Base layer geometry
-│   ├── building-geometry.worker.ts # Building extrusion
+│   ├── building-geometry.worker.ts # Building parsing and extrusion
 │   ├── mvt-parse.worker.ts    # Vector tile parsing
 │   ├── elevation.worker.ts    # Elevation decoding
 │   ├── tree-processing.worker.ts # Tree generation
