@@ -122,7 +122,7 @@ src/
 │
 ├── workers/                   # Web worker thread pool
 │   ├── geometry.worker.ts     # Base layer geometry
-│   ├── building-geometry.worker.ts # Building extrusion
+│   ├── building-geometry.worker.ts # Building parsing and extrusion
 │   ├── mvt-parse.worker.ts    # Vector tile parsing
 │   ├── elevation.worker.ts    # Elevation decoding
 │   ├── tree-processing.worker.ts # Tree generation

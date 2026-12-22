@@ -9,8 +9,8 @@
  */
 
 import type { WorkerRequest, WorkerResponse } from './types.js';
-import { buildBuildingGeometry, getBuildingTransferables } from './building-geometry-builder.js';
 import { readBuildingTile } from './building-tile.js';
+import { buildBuildingGeometry, getBuildingTransferables } from './building-geometry-builder.js';
 
 /**
  * Handle incoming messages from the main thread
