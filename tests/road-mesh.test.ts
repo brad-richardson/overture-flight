@@ -155,6 +155,16 @@ describe('drawn ground', () => {
   });
 });
 
+it('comes with the sphere three would measure around it', () => {
+  const { mesh } = build([road('b', [[-300, -40], [350, 90]], bridge())], { ground: HILLS });
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(mesh!.positions, 3));
+  geometry.computeBoundingSphere();
+  const { center, radius } = geometry.boundingSphere!;
+  expect(radius).toBeGreaterThan(300);
+  expect(mesh!.sphere.radius).toBeCloseTo(radius, 3);
+  center.toArray().forEach((value, axis) => expect(mesh!.sphere.center[axis]).toBeCloseTo(value, 3));
+});
+
 describe('raised roads', () => {
   const streets = [
     road('a', [[-600, -500], [-100, -80], [0, 0], [420, 130], [700, 600]]),

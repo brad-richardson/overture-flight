@@ -29,7 +29,7 @@ function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mes
   geometry.setAttribute('lane', new THREE.BufferAttribute(data.lanes, 4, true));
   geometry.setAttribute('marks', new THREE.BufferAttribute(data.marks, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geometry.computeBoundingSphere();
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...data.sphere.center), data.sphere.radius);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = MESH_NAME;
   mesh.castShadow = true;
