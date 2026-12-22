@@ -119,8 +119,6 @@ export interface ReportData {
   frames: FrameSummary;
   memory: GpuMemory;
   peakGpuBytes: number;
-  /** The browser offers buffers that live only on the GPU chip. */
-  memorylessBuffers: boolean;
   tiles: { near: number; withBuildings: number; far: number; farWithBuildings: number };
   downloadedBytes: number;
   /** Why the GPU device was lost and when, or null if it wasn't. */
@@ -142,13 +140,12 @@ function describeMemory(data: ReportData): string[] {
     return [`GPU memory: size unknown with WebGL (${geometries} shapes, ${textures} textures)`];
   }
   const extra = data.antialiased
-    ? `, plus up to ${megabytes(data.width * data.height * UNCOUNTED_ANTIALIAS_BYTES)} for antialiasing`
+    ? `, plus about ${megabytes(data.width * data.height * UNCOUNTED_ANTIALIAS_BYTES)} for antialiasing`
     : '';
   return [
     `GPU buffers: ${megabytes(bufferBytes)}`,
     `GPU textures: ${megabytes(textureBytes)}${extra}`,
     `Most GPU memory so far: ${megabytes(data.peakGpuBytes)}, without antialiasing`,
-    `Memoryless buffers: ${data.memorylessBuffers ? 'available' : 'not available'} in this browser`,
   ];
 }
 

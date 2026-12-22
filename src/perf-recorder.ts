@@ -84,7 +84,6 @@ export class PerfRecorder {
       frames: this.frames.read(),
       memory: this.memory(),
       peakGpuBytes: this.peakGpuBytes,
-      memorylessBuffers: 'GPUTextureUsage' in window && 'TRANSIENT_ATTACHMENT' in GPUTextureUsage,
       downloadedBytes: this.downloadedBytes(),
       deviceLost: this.deviceLost,
       previousSession: this.session.previous,
