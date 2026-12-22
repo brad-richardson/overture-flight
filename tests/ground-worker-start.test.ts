@@ -36,6 +36,8 @@ import { FullPipelineWorkerPool, getFullPipelineWorkerPool, resetFullPipelineWor
 let starts: (number | 'never' | 'fails')[];
 let created: number;
 let rendered: number;
+/** Columns of the tiles that workers were asked to paint. */
+let asked: number[];
 /** Whether the workers can draw. */
 let canDraw: boolean;
 let workers: FakeWorker[];
@@ -58,7 +60,8 @@ class FakeWorker {
     void this.started.then(() => { if (!this.stopped) this.onmessage({ data: { type: 'READY', supported: canDraw } }); });
   }
 
-  postMessage({ id }: { id: string }): void {
+  postMessage({ id, payload }: { id: string; payload: { tileX: number } }): void {
+    asked.push(payload.tileX);
     void this.started.then(() => {
       if (this.stopped || !this.answers) return;
       rendered++;
@@ -87,7 +90,7 @@ describe('starting the ground workers', () => {
     for (const method of ['warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {});
     mocks.showNoGroundNotice.mockClear();
     mocks.stored = undefined;
-    [created, rendered, canDraw, workers] = [0, 0, true, []];
+    [created, rendered, asked, canDraw, workers] = [0, 0, [], true, []];
     resetFullPipelineWorkerPool();
     clearAllGroundTiles();
     clearAllExpandedTiles();
@@ -181,6 +184,21 @@ describe('starting the ground workers', () => {
     expect(await createGroundForTile(12, 1, 14)).toBeNull();
     expect(created).toBe(before);
     expect(freePlaces()).toBe(places);
+  });
+
+  it('paints a few at a time, nearest first, and keeps no loading place meanwhile', async () => {
+    starts = [0];
+    void getFullPipelineWorkerPool().initialize();
+    await seconds(1);
+    for (const worker of workers) worker.answers = false;
+    const tiles = [21, 22, 23, 24, 25].map(x => createGroundForTile(x, 1, 14).catch(() => null));
+    await seconds(1);
+    expect(asked).toEqual([21, 22, 23]);
+    expect(freePlaces()).toBe(places);
+    resetFullPipelineWorkerPool();
+    await seconds(1);
+    await Promise.all(tiles);
+    expect(asked).toEqual([21, 22, 23]); // The others are not for the new pool
   });
 
   it('gives up the tile of a worker that breaks down, so that it can load again', async () => {

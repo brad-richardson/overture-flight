@@ -85,7 +85,7 @@ vi.mock('../src/ground-texture/terrain-quad.js', async () => {
 
 vi.mock('../src/workers/index.js', () => ({
   getFullPipelineWorkerPool: () => ({
-    isReady: true,
+    isWorkerSupported: async () => true,
     renderTile: async (...args: unknown[]) => {
       state.omitted.push(args[args.length - 1] === true);
       return { bitmap: { close: vi.fn() } };
@@ -120,6 +120,7 @@ vi.mock('../src/feature-picker.js', () => ({
 
 vi.mock('../src/semaphore.js', () => ({
   getTileSemaphore: () => state.semaphore,
+  PrioritySemaphore: class { run = <T>(create: () => T): T => create(); },
   TilePriority: { Z14_GROUND: 0, BRIDGES: 1, EXPANDED_TERRAIN: 2 },
 }));
 

@@ -3,7 +3,7 @@ import type { GroundTileData } from './types.js';
 import { TileTextureCache } from './tile-texture-cache.js';
 import { TerrainQuad } from './terrain-quad.js';
 import { createGroundTexture } from './ground-tile-texture.js';
-import { createWithGroundWorkers, NEEDS_WORKERS } from './ground-workers.js';
+import { getGroundWorkers } from './ground-workers.js';
 import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getScene, refreshSunShadow } from '../scene.js';
@@ -12,8 +12,7 @@ import { GROUND_TEXTURE } from '../constants.js';
 import { has3dBridges } from '../road-detail.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
-import { getFullPipelineWorkerPool } from '../workers/index.js';
-import { TilePriority } from '../semaphore.js';
+import { getTileSemaphore, PrioritySemaphore, TilePriority } from '../semaphore.js';
 import * as profiler from '../profiling/tile-profiler.js';
 import {
   getCachedTexture,
@@ -30,6 +29,11 @@ import {
 
 /** Longest wait for 3D bridges while a far tile still shows its painted ones, in milliseconds. */
 const MAX_BRIDGE_WAIT = 3000;
+
+type GroundPicture = Parameters<typeof createGroundTexture>[0];
+
+/** Few tiles are painted at a time, so that the nearest are done first. */
+const painting = new PrioritySemaphore(3);
 
 // Active ground tiles
 const activeTiles = new Map<string, GroundTileData>();
@@ -86,16 +90,35 @@ export async function createGroundForTile(
   // Mark as loading
   loadingTiles.add(key);
 
-  // Use semaphore to limit concurrent tile processing (maintains 60fps)
-  // Z14 ground tiles have highest priority
   const bridgesIn3d = has3dBridges();
+  const textureKey = bridgesIn3d ? key : `${key}-bridges`;
+
+  // Start profiling this tile
+  profiler.startTile(key);
+
   try {
-    const group = await createWithGroundWorkers(
-      () => createGroundForTileInner(tileX, tileY, tileZ, key, bridgesIn3d), TilePriority.Z14_GROUND);
+    // Getting the picture is mostly waiting, for downloads and workers. Only
+    // what comes after keeps this thread busy, so only that needs a permit.
+    const isCached = Boolean(getCache().get(textureKey));
+    if (isCached) profiler.recordCacheHit(); else profiler.recordCacheMiss();
+    const picture = isCached ? null : await loadPicture(tileX, tileY, tileZ, key, bridgesIn3d);
+    if (!isCached && !picture) return null;
+
+    // Register tile for lazy feature picking
+    // Features are only loaded when user enables feature picking in settings
+    registerTileForLazyPicking(tileX, tileY, tileZ, key);
+
+    // Use semaphore to limit concurrent tile processing (maintains 60fps)
+    // Z14 ground tiles have highest priority
+    const semaphore = getTileSemaphore();
+    const create = (): Promise<THREE.Group | null> => createGroundForTileInner(tileX, tileY, tileZ, key, textureKey, picture);
+    const group = await (semaphore ? semaphore.run(create, TilePriority.Z14_GROUND) : create());
     // Waiting for bridges must not hold up other tiles, so it happens out here.
     return group && await showGroundTile(group, tileX, tileY, tileZ, key, bridgesIn3d);
   } finally {
     loadingTiles.delete(key);
+    // Always end profiling, even if an error occurred
+    profiler.endTile(key);
   }
 }
 
@@ -134,24 +157,15 @@ async function showGroundTile(
   return group;
 }
 
-/**
- * Prepare a ground tile without showing it (runs with semaphore permit)
- */
-async function createGroundForTileInner(
+/** Get the picture of a tile from the device or from a worker. Null if the workers can't be started. */
+async function loadPicture(
   tileX: number,
   tileY: number,
   tileZ: number,
   key: string,
   bridgesIn3d: boolean
-): Promise<THREE.Group | null | typeof NEEDS_WORKERS> {
-  // Start profiling this tile
-  profiler.startTile(key);
-
-  try {
-    if (!getScene()) return null;
-
+): Promise<GroundPicture | null> {
   const bounds = tileToBounds(tileX, tileY, tileZ);
-  const cache = getCache();
   const overtureSources = getOvertureSources();
   const persistentCacheNamespace = createGroundTextureCacheNamespace({
     baseSource: overtureSources.base,
@@ -164,12 +178,7 @@ async function createGroundForTileInner(
     renderVersion: GROUND_TEXTURE_RENDER_VERSION,
   });
 
-  // Try to get texture from in-memory cache first
-  const textureKey = bridgesIn3d ? key : `${key}-bridges`;
-  let texture = cache.get(textureKey);
-
-  // If not in memory, try IndexedDB persistent cache
-  if (!texture && isTextureCacheEnabled()) {
+  if (isTextureCacheEnabled()) {
     try {
       const persistedTexture = await getCachedTexture(key, persistentCacheNamespace);
       if (persistedTexture) {
@@ -178,10 +187,7 @@ async function createGroundForTileInner(
           blobToImageBitmap(persistedTexture.blob),
           decompressBytes(persistedTexture.roads),
         ]);
-        texture = createGroundTexture({ bitmap, roads }, bounds);
-
-        // Store in memory cache for faster subsequent access
-        cache.set(textureKey, texture, bounds);
+        return { bitmap, roads };
       }
     } catch (error) {
       // IndexedDB errors shouldn't block rendering
@@ -189,43 +195,49 @@ async function createGroundForTileInner(
     }
   }
 
-  const fullPipelinePool = getFullPipelineWorkerPool();
-  if (!texture && !fullPipelinePool.isReady) return NEEDS_WORKERS;
-
-  // Track cache hit/miss for profiling
-  if (texture) {
-    profiler.recordCacheHit();
-  } else {
-    profiler.recordCacheMiss();
+  // Full pipeline: fetches, parses, renders all in worker (avoids structured clone overhead)
+  const workers = await getGroundWorkers();
+  if (!workers) return null;
+  profiler.startPhase(key, 'fullPipeline');
+  const result = await painting.run(() => workers.renderTile(
+    tileX,
+    tileY,
+    tileZ,
+    GROUND_TEXTURE.TEXTURE_SIZE,
+    overtureSources.base,
+    overtureSources.transportation,
+    !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES, // includeNeighbors
+    true, // includeTransportation
+    isTextureCacheEnabled(),
+    GROUND_TEXTURE.ROAD_FIELD_SIZE,
+    bridgesIn3d
+  ));
+  profiler.endPhase(key, 'fullPipeline');
+  if (result.blob && result.roadsBlob) {
+    void cacheTexture(key, result.blob, result.roadsBlob, bounds, persistentCacheNamespace);
   }
+  return result;
+}
 
-  // Register tile for lazy feature picking
-  // Features are only loaded when user enables feature picking in settings
-  registerTileForLazyPicking(tileX, tileY, tileZ, key);
+/**
+ * Put a tile together from its picture, without showing it (runs with semaphore permit)
+ */
+async function createGroundForTileInner(
+  tileX: number,
+  tileY: number,
+  tileZ: number,
+  key: string,
+  textureKey: string,
+  picture: GroundPicture | null
+): Promise<THREE.Group | null> {
+  if (!getScene()) return null;
 
+  const bounds = tileToBounds(tileX, tileY, tileZ);
+  const cache = getCache();
+  let texture = cache.get(textureKey);
   if (!texture) {
-    // Full pipeline: fetches, parses, renders all in worker (avoids structured clone overhead)
-    profiler.startPhase(key, 'fullPipeline');
-    const result = await fullPipelinePool.renderTile(
-      tileX,
-      tileY,
-      tileZ,
-      GROUND_TEXTURE.TEXTURE_SIZE,
-      overtureSources.base,
-      overtureSources.transportation,
-      !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES, // includeNeighbors
-      true, // includeTransportation
-      isTextureCacheEnabled(),
-      GROUND_TEXTURE.ROAD_FIELD_SIZE,
-      bridgesIn3d
-    );
-    if (result.blob && result.roadsBlob) {
-      void cacheTexture(key, result.blob, result.roadsBlob, bounds, persistentCacheNamespace);
-    }
-
-    texture = createGroundTexture(result, bounds);
-    profiler.endPhase(key, 'fullPipeline');
-
+    if (!picture) throw new Error('The cached picture was dropped while the tile waited');
+    texture = createGroundTexture(picture, bounds);
     cache.set(textureKey, texture, bounds);
   }
 
@@ -240,10 +252,6 @@ async function createGroundForTileInner(
     profiler.endPhase(key, 'terrainElevation');
 
     // Apply ground texture
-    if (!texture) {
-      console.error(`Cannot apply texture for tile ${key}: texture is null`);
-      return null;
-    }
     quad.setTexture(texture);
 
     // Mark texture as in-use so it won't be evicted while bound to this tile
@@ -274,10 +282,6 @@ async function createGroundForTileInner(
       // The albedo is cache-owned even when elevation/material setup fails.
       quad.dispose({ disposeColorTexture: false });
     }
-  }
-  } finally {
-    // Always end profiling, even if an error occurred
-    profiler.endTile(key);
   }
 }
 

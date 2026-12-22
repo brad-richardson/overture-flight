@@ -1857,11 +1857,6 @@ export class FullPipelineWorkerPool {
     return this.isSupported;
   }
 
-  /** Whether a tile can be rendered now, without waiting for a worker to start. */
-  get isReady(): boolean {
-    return this.initialized && this.isSupported;
-  }
-
   /**
    * Terminate all workers
    */
