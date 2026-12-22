@@ -23,6 +23,7 @@ export {
   hasExpandedTile,
   getActiveExpandedTileCount,
   getExpandedQueueLength,
+  unloadExpandedTiles,
   clearAllExpandedTiles,
   getExpandedCacheStats,
 } from './expanded-ground-layer.js';

@@ -50,7 +50,7 @@ function createFallbackAtlas(): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
 
   // Keep the atlas neutral because MeshStandardMaterial multiplies the map by
   // vertex colors. Category/facade colors therefore remain authoritative.
@@ -93,12 +93,33 @@ function createFallbackAtlas(): THREE.Texture {
     }
   }
 
-  const texture = new THREE.CanvasTexture(canvas);
+  return createAtlasTexture(ctx.getImageData(0, 0, size, size).data, size);
+}
+
+/**
+ * Wrap canvas pixels (top row first) in a texture that owns its data.
+ *
+ * The atlas is uploaded once, when the first buildings render. iOS can discard
+ * a canvas's contents before then, and a blank atlas turns every building black.
+ */
+export function createAtlasTexture(pixels: ArrayLike<number>, size: number): THREE.DataTexture {
+  // Texture data starts at the bottom row.
+  const data = new Uint8Array(pixels.length);
+  const rowBytes = size * 4;
+  for (let row = 0; row < size; row++) {
+    for (let i = 0; i < rowBytes; i++) {
+      data[(size - 1 - row) * rowBytes + i] = pixels[row * rowBytes + i];
+    }
+  }
+
+  const texture = new THREE.DataTexture(data, size, size);
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true; // Off by default for data textures
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
   return texture;
 }
 

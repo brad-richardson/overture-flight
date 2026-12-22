@@ -1,15 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import { parseVectorTileLayers } from '../src/workers/mvt-layer-parser.js';
 import type { ParsedFeature } from '../src/workers/types.js';
 
 interface FakeFeature {
   properties: Record<string, unknown>;
-  toGeoJSON: ReturnType<typeof vi.fn>;
+  toGeoJSON: Mock<() => {
+    geometry: { type: string; coordinates: ParsedFeature['coordinates'] };
+  }>;
 }
 
 interface FakeLayer {
   length: number;
-  feature: ReturnType<typeof vi.fn>;
+  feature: Mock<(index: number) => FakeFeature>;
   features: FakeFeature[];
 }
 

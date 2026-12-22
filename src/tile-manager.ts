@@ -1,6 +1,6 @@
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
-import Pbf from 'pbf';
+import { PbfReader } from 'pbf';
 import { PROFILING, WORKERS } from './constants.js';
 import { initializeOvertureSources, isUnavailableOvertureSource } from './overture-sources.js';
 import { getOrigin } from './scene.js';
@@ -347,7 +347,7 @@ export function parseMVT(
     mark(`mvt:parse:start:${tileKey}`);
   }
 
-  const tile = new VectorTile(new Pbf(data));
+  const tile = new VectorTile(new PbfReader(data));
   const features: ParsedFeature[] = [];
 
   const allLayerNames = Object.keys(tile.layers);
