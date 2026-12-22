@@ -478,6 +478,13 @@ export async function createTreesForTile(
   return group;
 }
 
+/** The meshes for one tree of each type */
+export function createTreeMeshes(): THREE.Group[] {
+  const tree: TreeData[] = [{ lat: 0, lng: 0, height: 5 }];
+  const position = [{ x: 0, y: 0, z: 0 }];
+  return [createConiferInstancedMesh(tree, position), createDeciduousInstancedMesh(tree, position, () => 0)];
+}
+
 /**
  * Remove tree meshes for a tile and properly dispose all GPU resources
  */

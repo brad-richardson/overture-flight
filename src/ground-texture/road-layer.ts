@@ -22,7 +22,7 @@ const MESH_NAME = 'roads-3d';
 /** Waits before trying again to build the roads of a tile, in milliseconds. */
 const RETRY_DELAYS = [2000, 8000, 30_000];
 
-function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
+export function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
   // Four values each, because WebGPU has no three-byte formats.
