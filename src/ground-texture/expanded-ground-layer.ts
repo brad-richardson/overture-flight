@@ -15,6 +15,7 @@ import {
   type TileLifecycleToken,
 } from '../tile-lifecycle-coordinator.js';
 import { getWrappedTileRing, wrappedTileChebyshevDistance } from '../tile-coordinates.js';
+import { orderTilesAhead } from '../tile-order.js';
 
 // Tile info type
 interface TileInfo {
@@ -38,7 +39,7 @@ const expandedLifecycle = new TileLifecycleCoordinator<string>(
 // in-flight async load completes after promotion and re-adds the expanded tile)
 const promotedTiles = new Set<string>();
 
-// Queue for expanded tiles waiting to be loaded (FIFO for fairness)
+// Queue for expanded tiles waiting to be loaded, most useful tile first
 const expandedTileQueue: TileInfo[] = [];
 const queuedExpandedTileKeys = new Set<string>();
 let isProcessingQueue = false;
@@ -67,10 +68,9 @@ function getExpandedCache(): TileTextureCache {
 }
 
 /**
- * Queue an expanded tile for background loading
- * Tiles are processed one at a time at lowest priority
+ * Queue an expanded tile for background loading at lowest priority
  */
-export function queueExpandedTile(tile: TileInfo): void {
+function queueExpandedTile(tile: TileInfo): void {
   const key = tile.key;
 
   // Skip if already loaded, loading, queued, or promoted to core
@@ -84,12 +84,22 @@ export function queueExpandedTile(tile: TileInfo): void {
 
   expandedTileQueue.push(tile);
   queuedExpandedTileKeys.add(key);
-  processExpandedQueue();
+}
+
+/**
+ * Replace the queue with the tiles wanted now, in order. Rebuilding it on every
+ * update keeps it pointed where the plane is going rather than where it was.
+ */
+export function queueExpandedTiles(tiles: TileInfo[]): void {
+  expandedTileQueue.length = 0;
+  queuedExpandedTileKeys.clear();
+  for (const tile of tiles) queueExpandedTile(tile);
+  void processExpandedQueue();
 }
 
 /**
  * Process the expanded tile queue continuously
- * Only processes MAX_CONCURRENT tiles at a time (default: 1)
+ * Only processes MAX_CONCURRENT tiles at a time
  */
 async function processExpandedQueue(): Promise<void> {
   if (isProcessingQueue) return;
@@ -392,9 +402,15 @@ export function demoteFromCore(tileX: number, tileY: number, tileZ: number): voi
 
 /**
  * Get list of expanded tiles to load based on player position
- * Returns outer ring tiles (radius 4) excluding the core area (radius 1)
+ * Returns outer ring tiles (radius 4) excluding the core area (radius 1),
+ * nearest first and favouring those ahead of the plane
  */
-export function getExpandedTilesToLoad(lng: number, lat: number, coreTileKeys: Set<string>): TileInfo[] {
+export function getExpandedTilesToLoad(
+  lng: number,
+  lat: number,
+  coreTileKeys: Set<string>,
+  heading: number = 0
+): TileInfo[] {
   const z = 14; // Always Z14 (same as core tiles)
   const [centerX, centerY] = lngLatToTile(lng, lat, z);
   const tiles: TileInfo[] = [];
@@ -402,12 +418,9 @@ export function getExpandedTilesToLoad(lng: number, lat: number, coreTileKeys: S
   const expandedRadius = EXPANDED_TERRAIN.TILE_RADIUS;
   const coreRadius = EXPANDED_TERRAIN.CORE_RADIUS;
 
-  for (const { x, y } of getWrappedTileRing(
-    centerX,
-    centerY,
-    z,
-    expandedRadius,
-    coreRadius
+  for (const { x, y } of orderTilesAhead(
+    getWrappedTileRing(centerX, centerY, z, expandedRadius, coreRadius),
+    heading
   )) {
     // Also skip if already a core tile (in case core area is larger)
     const coreKey = `${z}/${x}/${y}`;
@@ -443,34 +456,6 @@ export function getExpandedTilesToUnload(lng: number, lat: number): string[] {
   }
 
   return tilesToUnload;
-}
-
-/**
- * Prune the expanded tile queue of out-of-range tiles
- * Called periodically to avoid loading tiles that are no longer needed
- */
-export function pruneExpandedQueue(lng: number, lat: number): number {
-  const z = 14;
-  const [centerX, centerY] = lngLatToTile(lng, lat, z);
-  const maxDistance = EXPANDED_TERRAIN.UNLOAD_DISTANCE;
-
-  // Filter out tiles that are now out of range
-  const originalLength = expandedTileQueue.length;
-  for (let i = expandedTileQueue.length - 1; i >= 0; i--) {
-    const tile = expandedTileQueue[i];
-    const chebyshevDist = wrappedTileChebyshevDistance(
-      tile,
-      { x: centerX, y: centerY },
-      z
-    );
-
-    if (chebyshevDist > maxDistance) {
-      expandedTileQueue.splice(i, 1);
-      queuedExpandedTileKeys.delete(tile.key);
-    }
-  }
-
-  return originalLength - expandedTileQueue.length;
 }
 
 /**

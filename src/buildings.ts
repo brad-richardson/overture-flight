@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getScene, getSceneOriginForWorker } from './scene.js';
+import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
 import { loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
 import { ELEVATION, WORKERS } from './constants.js';
 import {
@@ -13,10 +13,15 @@ import type { StoredFeature } from './feature-picker.js';
 import { getTileSemaphore, TilePriority } from './semaphore.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
 import { getBuildingGeometryWorkerPool } from './workers/index.js';
-import type { BuildingFeatureInput, ElevationConfig, SceneOrigin } from './workers/index.js';
+import type {
+  BuildingFeatureInput,
+  BuildingGeometryBuffers,
+  ElevationConfig,
+  SceneOrigin,
+} from './workers/index.js';
 
 // Default building height when not specified
-const DEFAULT_BUILDING_HEIGHT = 10;
+export const DEFAULT_BUILDING_HEIGHT = 10;
 
 // LOD (Level of Detail) settings
 const LOD_NEAR_DISTANCE = 1000; // meters - full detail
@@ -30,17 +35,20 @@ export enum LODLevel {
 }
 
 /**
- * Calculate distance from origin (player) to tile center
- * @param tileX - Tile X coordinate
- * @param tileY - Tile Y coordinate
- * @param tileZoom - Tile zoom level (not Z coordinate)
+ * Calculate distance from the plane to tile center. The scene origin stays put
+ * for up to 20 km of flight, so it can't stand in for the plane.
  */
-function getTileDistanceFromOrigin(tileX: number, tileY: number, tileZoom: number): number {
+function getTileDistance(
+  tileX: number,
+  tileY: number,
+  tileZoom: number,
+  viewer: { lng: number; lat: number }
+): number {
   const bounds = tileToWorldBounds(tileX, tileY, tileZoom);
   const centerX = (bounds.minX + bounds.maxX) / 2;
   const centerZ = (bounds.minZ + bounds.maxZ) / 2;
-  // Origin is at 0,0 in world coordinates
-  return Math.sqrt(centerX * centerX + centerZ * centerZ);
+  const plane = geoToWorld(viewer.lng, viewer.lat, 0);
+  return Math.hypot(centerX - plane.x, centerZ - plane.z);
 }
 
 /**
@@ -99,17 +107,41 @@ if (buildingAtlasEnabled) {
   void loadBuildingAtlas();
 }
 
-function getTexturedMaterial(): THREE.MeshStandardMaterial {
+// Every building tile shares one material, so removing a tile must not dispose it.
+let texturedMaterial: THREE.MeshStandardMaterial | null = null;
+
+function getBuildingMaterial(): THREE.MeshStandardMaterial {
   const atlas = buildingAtlasEnabled ? getBuildingAtlas() : null;
-  if (atlas) {
-    return new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.8,
-      metalness: 0.05,
-      map: atlas,
-    });
-  }
-  return vertexColorMaterial.clone();
+  if (!atlas) return vertexColorMaterial;
+  texturedMaterial ??= new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.8,
+    metalness: 0.05,
+    map: atlas,
+  });
+  return texturedMaterial;
+}
+
+/** Wrap worker output in a mesh that uses the shared building material. */
+export function createBuildingMesh(buffers: BuildingGeometryBuffers): THREE.Mesh {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
+  geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
+  if (buffers.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
+  return new THREE.Mesh(geometry, getBuildingMaterial());
+}
+
+/** Elevation settings for worker-side terrain lookups (the HTTP cache should hit). */
+export function getBuildingElevationConfig(): ElevationConfig | undefined {
+  if (!ELEVATION.TERRAIN_ENABLED) return undefined;
+  return {
+    urlTemplate: ELEVATION.TERRARIUM_URL,
+    zoom: ELEVATION.ZOOM,
+    tileSize: ELEVATION.TILE_SIZE,
+    terrariumOffset: ELEVATION.TERRARIUM_OFFSET,
+  };
 }
 
 /**
@@ -118,7 +150,8 @@ function getTexturedMaterial(): THREE.MeshStandardMaterial {
 export async function createBuildingsForTile(
   tileX: number,
   tileY: number,
-  tileZ: number
+  tileZ: number,
+  viewer: { lng: number; lat: number }
 ): Promise<THREE.Group | null> {
   const scene = getScene();
   if (!scene) {
@@ -143,11 +176,11 @@ export async function createBuildingsForTile(
   try {
     if (semaphore) {
       return await semaphore.run(
-        () => createBuildingsForTileInner(tileX, tileY, tileZ, tileKey, loadEpoch, loadOrigin),
+        () => createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin),
         TilePriority.BUILDINGS
       );
     }
-    return await createBuildingsForTileInner(tileX, tileY, tileZ, tileKey, loadEpoch, loadOrigin);
+    return await createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin);
   } catch (error) {
     // A stale request must not delete state owned by a newer same-key request.
     if (finishBuildingLoad(tileKey, loadEpoch)) {
@@ -164,6 +197,7 @@ async function createBuildingsForTileInner(
   tileX: number,
   tileY: number,
   tileZ: number,
+  viewer: { lng: number; lat: number },
   tileKey: string,
   loadEpoch: number,
   loadOrigin: SceneOrigin
@@ -197,7 +231,7 @@ async function createBuildingsForTileInner(
       tileKey
     }));
   // Calculate LOD level based on distance from player
-  const tileDistance = getTileDistanceFromOrigin(tileX, tileY, tileZ);
+  const tileDistance = getTileDistance(tileX, tileY, tileZ, viewer);
   const lodLevel = getLODLevel(tileDistance);
 
   const group = new THREE.Group();
@@ -231,14 +265,6 @@ async function createBuildingsForTileInner(
         }
 
         if (workerFeatures.length > 0) {
-          // Pass elevation config for worker-side terrain lookups (HTTP cache should hit)
-          const elevationConfig: ElevationConfig | undefined = ELEVATION.TERRAIN_ENABLED ? {
-            urlTemplate: ELEVATION.TERRARIUM_URL,
-            zoom: ELEVATION.ZOOM,
-            tileSize: ELEVATION.TILE_SIZE,
-            terrariumOffset: ELEVATION.TERRARIUM_OFFSET,
-          } : undefined;
-
           const result = await workerPool.createBuildingGeometry(
             workerFeatures,
             loadOrigin,
@@ -247,25 +273,16 @@ async function createBuildingsForTileInner(
             tileZ,
             lodLevel,
             DEFAULT_BUILDING_HEIGHT,
-            elevationConfig,
+            getBuildingElevationConfig(),
             ELEVATION.VERTICAL_EXAGGERATION
           );
 
           if (result.geometry) {
-            const geometry = new THREE.BufferGeometry();
-            geometry.setAttribute('position', new THREE.BufferAttribute(result.geometry.positions, 3));
-            geometry.setAttribute('normal', new THREE.BufferAttribute(result.geometry.normals, 3));
-            geometry.setAttribute('color', new THREE.BufferAttribute(result.geometry.colors, 3));
-            geometry.setIndex(new THREE.Uint32BufferAttribute(result.geometry.indices, 1));
-            if (result.geometry.uvs) {
-              geometry.setAttribute('uv', new THREE.BufferAttribute(result.geometry.uvs, 2));
-            }
-
-            const mesh = new THREE.Mesh(geometry, getTexturedMaterial());
+            const mesh = createBuildingMesh(result.geometry);
             mesh.castShadow = true;
             mesh.receiveShadow = true;
             mesh.name = 'buildings-worker';
-              group.add(mesh);
+            group.add(mesh);
 
             // Guard the post-worker await boundary before mutating the scene,
             // picking registry, or collision index.
@@ -278,6 +295,7 @@ async function createBuildingsForTileInner(
             storeFeatures(tileKey, storedFeatures);
             scene.add(group);
             registerBuildingColliders(tileKey, result.colliders);
+            refreshSunShadow();
             finishBuildingLoad(tileKey, loadEpoch);
             return group;
           }
@@ -300,13 +318,7 @@ function disposeBuildingGroupResources(group: THREE.Group): void {
   group.traverse((child) => {
     if (!(child as THREE.Mesh).isMesh) return;
 
-    const mesh = child as THREE.Mesh;
-    mesh.geometry?.dispose();
-    if (Array.isArray(mesh.material)) {
-      for (const material of mesh.material) material.dispose();
-    } else {
-      mesh.material?.dispose();
-    }
+    (child as THREE.Mesh).geometry?.dispose();
   });
   group.clear();
 }

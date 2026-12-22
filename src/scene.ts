@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
-import { PLANE_MODEL_URL, PLANE_RENDER, DEFAULT_LOCATION } from './constants.js';
+import { PLANE_MODEL_URL, PLANE_RENDER, DEFAULT_LOCATION, EXPANDED_TERRAIN, SUNLIGHT } from './constants.js';
 import { isMobileDevice } from './mobile-controls.js';
-import { initSkySystem, updateSky } from './sky.js';
+import { initSkySystem, setHazeRange, updateSky } from './sky.js';
+import { shadowFocusAhead, shadowNeedsRefresh, type ShadowFocus } from './shadow-focus.js';
 import { createRenderer, RendererType } from './renderer/renderer-factory.js';
 import { setDeferredDisposal } from './renderer/texture-disposal.js';
 import {
@@ -25,6 +26,8 @@ let scene: THREE.Scene | null = null;
 let camera: THREE.PerspectiveCamera | null = null;
 let renderer: THREE.WebGLRenderer | null = null;
 let rendererType: RendererType = 'webgl';
+let sunLight: THREE.DirectionalLight | null = null;
+let shadowFocus: ShadowFocus | null = null;
 let planeModel: THREE.Group | null = null;
 const planeMeshes = new Map<string, THREE.Object3D>(); // id -> mesh
 const propellerMeshes = new Map<string, THREE.Object3D>(); // id -> propeller node
@@ -32,6 +35,9 @@ const propellerMeshes = new Map<string, THREE.Object3D>(); // id -> propeller no
 // World origin (for geo to world conversion)
 let originLng: number = DEFAULT_LOCATION.lng;
 let originLat: number = DEFAULT_LOCATION.lat;
+
+// Direction of the sun, and its distance from the middle of the shadow map
+const SUN_OFFSET = new THREE.Vector3(1200, 2000, 1000);
 
 // Constants for geo conversion
 const METERS_PER_DEGREE_LAT = 111320;
@@ -163,34 +169,36 @@ export async function initScene(): Promise<{
     container.appendChild(renderer.domElement);
   }
 
-  // Lighting
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
-  scene.add(ambientLight);
+  // Lighting. Intensities are in three's physical units, where a white surface
+  // facing the light needs roughly PI in total to render as white.
+  scene.add(new THREE.HemisphereLight(SUNLIGHT.SKY_COLOR, SUNLIGHT.BOUNCE_COLOR, SUNLIGHT.SKY_INTENSITY));
 
-  const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
-  sunLight.position.set(1000, 2000, 1000);
+  sunLight = new THREE.DirectionalLight(SUNLIGHT.SUN_COLOR, SUNLIGHT.SUN_INTENSITY);
+  sunLight.position.copy(SUN_OFFSET);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.width = 1024;  // Reduced from 2048 for performance
-  sunLight.shadow.mapSize.height = 1024; // Reduced from 2048 for performance
+  sunLight.shadow.mapSize.set(SUNLIGHT.SHADOW_MAP_SIZE, SUNLIGHT.SHADOW_MAP_SIZE);
   sunLight.shadow.camera.near = 100;
-  sunLight.shadow.camera.far = 10000;
-  sunLight.shadow.camera.left = -5000;
-  sunLight.shadow.camera.right = 5000;
-  sunLight.shadow.camera.top = 5000;
-  sunLight.shadow.camera.bottom = -5000;
-  // Add shadow bias to reduce shadow acne artifacts
-  sunLight.shadow.bias = -0.0005;
-  sunLight.shadow.normalBias = 0.02;
-  scene.add(sunLight);
+  sunLight.shadow.camera.far = 6000;
+  sunLight.shadow.camera.left = -SUNLIGHT.SHADOW_RADIUS;
+  sunLight.shadow.camera.right = SUNLIGHT.SHADOW_RADIUS;
+  sunLight.shadow.camera.top = SUNLIGHT.SHADOW_RADIUS;
+  sunLight.shadow.camera.bottom = -SUNLIGHT.SHADOW_RADIUS;
+  // Offset by about a texel, so flat roofs never shade themselves in stripes.
+  const shadowTexel = (2 * SUNLIGHT.SHADOW_RADIUS) / SUNLIGHT.SHADOW_MAP_SIZE;
+  sunLight.shadow.normalBias = shadowTexel * 1.2;
+  sunLight.shadow.bias = -0.0004;
+  // Buildings don't move, so the map is only redrawn when updateSunShadow asks.
+  sunLight.shadow.autoUpdate = false;
+  sunLight.shadow.needsUpdate = true;
+  scene.add(sunLight, sunLight.target);
 
   // Initialize procedural sky system with atmospheric effects
   // Pass renderer type for WebGL/WebGPU shader compatibility
   await initSkySystem(scene, {
-    sunPosition: sunLight.position.clone(),
+    sunPosition: SUN_OFFSET.clone(),
     turbidity: 2,
     cloudDensity: 0.35,
     cloudAltitude: 3000,
-    fogDensity: 0.00006,
     rendererType: rendererType
   });
 
@@ -482,6 +490,39 @@ export function getRenderer(): THREE.WebGLRenderer | null {
  */
 export function getRendererType(): RendererType {
   return rendererType;
+}
+
+/**
+ * Keep the shadow map around the plane. Redrawing it costs a second pass over
+ * every nearby building, so it only happens after the plane has moved on.
+ */
+export function updateSunShadow(
+  planeState: Pick<PlaneState, 'lng' | 'lat' | 'heading'>,
+  groundHeight: number
+): void {
+  if (!sunLight) return;
+  const plane = geoToWorld(planeState.lng, planeState.lat, 0);
+  const wanted = shadowFocusAhead(plane.x, plane.z, planeState.heading, SUNLIGHT.SHADOW_LEAD);
+  if (!shadowNeedsRefresh(shadowFocus, wanted, SUNLIGHT.SHADOW_REFRESH_DISTANCE)) return;
+  shadowFocus = wanted;
+  sunLight.target.position.set(wanted.x, groundHeight, wanted.z);
+  sunLight.position.copy(sunLight.target.position).add(SUN_OFFSET);
+  sunLight.shadow.needsUpdate = true;
+}
+
+/** Redraw shadows on the next frame, because nearby buildings changed. */
+export function refreshSunShadow(): void {
+  if (sunLight) sunLight.shadow.needsUpdate = true;
+}
+
+/**
+ * Match the haze to the loaded area, so the terrain fades into the sky before
+ * its edge. Tiles shrink towards the poles, so the range depends on latitude.
+ */
+export function updateHaze(lat: number): void {
+  const tileMeters = (40_075_017 * Math.cos((clampMercatorLatitude(lat) * Math.PI) / 180)) / 2 ** 14;
+  const edge = tileMeters * EXPANDED_TERRAIN.TILE_RADIUS;
+  setHazeRange(edge * 0.2, edge);
 }
 
 /**
