@@ -99,11 +99,15 @@ describe('ground material on WebGPU', () => {
     expect(meshDisposed).toHaveBeenCalledOnce();
   });
 
-  it('leaves no plain material behind when a tile goes before it has heights', () => {
-    const quad = new TerrainQuad(BOUNDS, 1);
+  it('leaves no plain material behind, whether or not a tile got its heights', async () => {
+    const [removed, kept] = [new TerrainQuad(BOUNDS, 1), new TerrainQuad(BOUNDS, 1)];
     const disposed = vi.fn();
-    quad.getMaterial().addEventListener('dispose', disposed);
-    quad.dispose({ disposeColorTexture: false });
-    expect(disposed).toHaveBeenCalledOnce();
+    removed.getMaterial().addEventListener('dispose', disposed);
+    kept.getMaterial().addEventListener('dispose', disposed);
+
+    removed.dispose({ disposeColorTexture: false });
+    expect(disposed).toHaveBeenCalledTimes(1);
+    await kept.applyGPUDisplacementWebGPU(new Float32Array([1, 2, 3, 4]), 2, BOUNDS);
+    expect(disposed).toHaveBeenCalledTimes(2);
   });
 });
