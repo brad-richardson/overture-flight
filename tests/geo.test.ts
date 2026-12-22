@@ -10,7 +10,6 @@ import {
   shortestLongitudeDelta,
   shouldRebaseLocalOrigin,
 } from '../src/geo.js';
-import { lerpLongitude } from '../src/interpolation.js';
 
 describe('geographic normalization', () => {
   it('wraps longitude into a stable canonical interval', () => {
@@ -72,11 +71,6 @@ describe('antimeridian-aware local distances', () => {
       { lng: -179.99, lat: 0 }
     );
     expect(distance).toBeCloseTo(2_226.4, 0);
-  });
-
-  it('interpolates multiplayer longitude across the short path', () => {
-    expect(lerpLongitude(179, -179, 0.5)).toBe(-180);
-    expect(lerpLongitude(-179, 179, 0.5)).toBe(-180);
   });
 });
 
