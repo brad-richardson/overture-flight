@@ -1,3 +1,6 @@
+import { prepareShaders } from './shader-warmup.js';
+import { createSpecimens } from './specimens.js';
+import { paintTexturesAhead } from './painted-textures.js';
 import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, updatePlaneShadow, refreshSunShadow, updateHaze, getRenderer, getRendererType, isAntialiased, setShadowsEnabled } from './scene.js';
 import {
   initControls,
@@ -944,11 +947,13 @@ async function init(): Promise<void> {
     // Set initial origin from URL or default
     setOrigin(startLocation.lng, startLocation.lat);
 
+    const texturesPainted = paintTexturesAhead();
+
     // Resolve the current Overture release before any tile consumer starts.
     await initializeOvertureSources();
 
     // Initialize Three.js scene
-    const { renderer } = await initScene({ antialias });
+    const { renderer, scene, camera } = await initScene({ antialias });
     perfRecorder?.watchRenderer(renderer, getRendererType());
     onGraphicsLost(renderer, showGraphicsLostNotice);
 
@@ -1016,6 +1021,16 @@ async function init(): Promise<void> {
     // Start loading gate indicator (non-blocking, just shows visual feedback)
     const loadingGate = getLoadingGate();
     loadingGate.start();
+
+    // The first picture waits until everything can be drawn without a pause.
+    // The tiles don't have to wait for that.
+    await texturesPainted;
+    if (getRendererType() === 'webgpu') {
+      const planeState = getPlaneState();
+      updatePlaneMesh(planeState, PLANE_ID, PLANE_COLOR);
+      void updateTiles(planeState.lng, planeState.lat, planeState.heading, planeState.speed);
+      await prepareShaders(renderer, scene, camera, createSpecimens);
+    }
 
     // Start game loop immediately (allows rendering while tiles load)
     isRunning = true;
