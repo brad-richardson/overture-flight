@@ -4,6 +4,8 @@ const REDUCE_BELOW_FPS = 25;
 const RESTORE_FROM_FPS = 40;
 /** Slower screens only have to show nearly every frame they can. */
 const RESTORE_FROM_SHARE = 0.9;
+/** Missing this few frames is no reason to hold back other work. */
+const KEEPS_UP_SHARE = 0.8;
 
 /** No screen we expect is slower than 30 Hz, so longer frames are the device's doing. */
 const SLOWEST_SCREEN_MS = 1000 / 30;
@@ -61,6 +63,16 @@ export class ResolutionScaler {
     return this.judge(fps);
   }
 
+  /** Whether `fps` is at least `wanted`, or close to all a slower screen can show. */
+  keepsUp(fps: number, wanted: number): boolean {
+    return fps >= Math.min(wanted, this.screenFps() * KEEPS_UP_SHARE);
+  }
+
+  /** The most frames this screen can show a second, as far as recent frames tell. */
+  private screenFps(): number {
+    return this.screens.length > 0 ? 1000 / Math.min(...this.screens) : Infinity;
+  }
+
   private startSecond(): void {
     this.frames = [];
     this.elapsed = 0;
@@ -77,8 +89,7 @@ export class ResolutionScaler {
       return true;
     }
 
-    const screenFps = 1000 / Math.min(...this.screens);
-    const enough = Math.min(RESTORE_FROM_FPS, screenFps * RESTORE_FROM_SHARE);
+    const enough = Math.min(RESTORE_FROM_FPS, this.screenFps() * RESTORE_FROM_SHARE);
     this.fastSeconds = fps >= enough ? this.fastSeconds + 1 : 0;
     if (this.fastSeconds < this.wait) return false;
     this.reduced = false;
