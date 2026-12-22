@@ -121,6 +121,7 @@ export function createCopyButton(getReport: () => string): HTMLElement {
   // Below 16px, iOS zooms the page in when the text is selected.
   text.style.cssText = 'pointer-events: auto; width: 60vw; font: 16px monospace;';
 
+  text.addEventListener('blur', () => { text.hidden = true; });
   button.addEventListener('click', async () => {
     const report = getReport();
     try {
