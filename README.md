@@ -11,7 +11,7 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 - **Chase camera** - Smooth third-person camera with orbit controls
 - **Autopilot** - Engages after 30 seconds of inactivity, maintains safe altitude above terrain
 - **Mobile support** - Virtual joystick and throttle controls for touch devices
-- **Synthesized sound** - Engine, wind, and crash audio generated with Web Audio; starts after your first tap or key press, pauses in background tabs, and remembers volume and mute
+- **Synthesized sound** - Engine, wind, and crash audio generated with Web Audio; starts after your first tap or key press (the button shows "Turn on sound" until it does; iOS ignores long holds on the controls), pauses in background tabs, and remembers volume and mute
 
 ### World Rendering
 - **Real-world 3D buildings** - Extruded building geometry from Overture Maps with LOD (Level of Detail)

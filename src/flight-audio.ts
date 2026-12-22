@@ -1,19 +1,23 @@
 import {
   computeFlightSound,
+  DEFAULT_AUDIO_PREFERENCES,
   parseAudioPreferences,
   volumeToGain,
   type AudioPreferences,
 } from './flight-audio-model.js';
 import { isFormControlKey } from './keyboard-target.js';
 
-const STORAGE_KEY = 'overture-flight:audio';
+// v2: early previews could save "muted" when a tap was meant to start sound.
+const STORAGE_KEY = 'overture-flight:audio-v2';
 const UPDATE_INTERVAL_MS = 50; // 20 Hz - ramps below smooth out the steps
 const RAMP_SECONDS = 0.08;
 const MUTE_FADE_MS = 150;
 const CRASH_SECONDS = 1.4;
 
 // pointerdown/touchstart do not count as user activation for touch input, so
-// listen for the release events as well as clicks and keys.
+// listen for the release events as well as clicks and keys. iOS Safari ignores
+// the release of a long hold too, so steering alone may never start sound: the
+// sound button has to show that and offer a tap that will.
 const GESTURE_EVENTS = ['pointerup', 'touchend', 'click', 'keydown'] as const;
 
 /** Browser dependencies, replaceable in tests. */
@@ -23,11 +27,15 @@ export interface FlightAudioEnvironment {
   isHidden: () => boolean;
 }
 
+/** What the pilot actually hears, as opposed to the saved preference. */
+export type FlightAudioStatus = 'playing' | 'muted' | 'blocked' | 'unavailable';
+
 interface Synth {
   context: AudioContext;
   mix: AudioNode;
   master: GainNode;
   noise: AudioBuffer;
+  /** Every oscillator that follows engine speed, as a multiple of blade-pass. */
   engineOscillators: { oscillator: OscillatorNode; ratio: number }[];
   engineFilter: BiquadFilterNode;
   engineGain: GainNode;
@@ -35,7 +43,7 @@ interface Synth {
   windGain: GainNode;
 }
 
-function createNoiseBuffer(context: AudioContext, seconds: number): AudioBuffer {
+function createNoiseBuffer(context: BaseAudioContext, seconds: number): AudioBuffer {
   const length = Math.floor(context.sampleRate * seconds);
   const buffer = context.createBuffer(1, length, context.sampleRate);
   const samples = buffer.getChannelData(0);
@@ -43,52 +51,125 @@ function createNoiseBuffer(context: AudioContext, seconds: number): AudioBuffer 
   return buffer;
 }
 
+/**
+ * One engine cycle (two blade passes). Strong upper harmonics keep the pitch
+ * audible on phone speakers, which play almost nothing below 400 Hz; the ear
+ * fills in the missing fundamental. The weaker half orders are the uneven
+ * firing between cylinders.
+ */
+function createEngineWave(context: BaseAudioContext): PeriodicWave {
+  const partials = 128;
+  const real = new Float32Array(partials + 1);
+  const imag = new Float32Array(partials + 1);
+  for (let k = 1; k <= partials; k++) {
+    const order = k / 2;
+    const level = (k % 2 === 0 ? 1 : 0.3) / Math.sqrt(order);
+    // A little quadratic phase softens the pulse without smearing it into a chirp.
+    const phase = 0.004 * k * k;
+    real[k] = level * Math.cos(phase);
+    imag[k] = level * Math.sin(phase);
+  }
+  return context.createPeriodicWave(real, imag);
+}
+
+function createSaturationCurve(drive: number): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(1_025);
+  for (let i = 0; i < curve.length; i++) {
+    curve[i] = Math.tanh(drive * (i / 512 - 1)) / Math.tanh(drive);
+  }
+  return curve;
+}
+
+function createFilter(
+  context: BaseAudioContext,
+  type: BiquadFilterType,
+  frequency: number,
+  q: number,
+  gain = 0
+): BiquadFilterNode {
+  const filter = context.createBiquadFilter();
+  filter.type = type;
+  filter.frequency.value = frequency;
+  filter.Q.value = q;
+  filter.gain.value = gain;
+  return filter;
+}
+
+function createGain(context: BaseAudioContext, value: number): GainNode {
+  const gain = context.createGain();
+  gain.gain.value = value;
+  return gain;
+}
+
+function connectChain(...nodes: AudioNode[]): void {
+  for (let i = 1; i < nodes.length; i++) nodes[i - 1].connect(nodes[i]);
+}
+
 function buildSynth(context: AudioContext, masterGain: number): Synth {
   // The limiter keeps the crash from clipping on top of the engine. It sits
   // ahead of the master gain so it cannot flatten the volume control.
   const mix = context.createDynamicsCompressor();
   mix.threshold.value = -12;
-  const master = context.createGain();
-  master.gain.value = masterGain;
-  mix.connect(master);
-  master.connect(context.destination);
+  mix.knee.value = 6;
+  const master = createGain(context, masterGain);
+  connectChain(mix, master, context.destination);
 
-  // Engine: a blade-pass sawtooth over a sub-octave, muffled by a low-pass.
-  const engineGain = context.createGain();
-  engineGain.gain.value = 0;
-  engineGain.connect(mix);
-  const engineFilter = context.createBiquadFilter();
-  engineFilter.type = 'lowpass';
-  engineFilter.connect(engineGain);
-  const engineOscillators = ([
-    { type: 'sawtooth', ratio: 1, level: 0.6 },
-    { type: 'sawtooth', ratio: 1.01, level: 0.3 }, // slow beating between cylinders
-    { type: 'triangle', ratio: 0.5, level: 0.8 },
-  ] as const).map(({ type, ratio, level }) => {
-    const oscillator = context.createOscillator();
-    oscillator.type = type;
-    const voice = context.createGain();
-    voice.gain.value = level;
-    oscillator.connect(voice);
-    voice.connect(engineFilter);
-    oscillator.start();
-    return { oscillator, ratio };
-  });
-
-  // Wind: looped noise through a band-pass that rises with airspeed.
   const noise = createNoiseBuffer(context, 2);
-  const windSource = context.createBufferSource();
-  windSource.buffer = noise;
-  windSource.loop = true;
-  const windFilter = context.createBiquadFilter();
-  windFilter.type = 'bandpass';
-  windFilter.Q.value = 0.6;
-  const windGain = context.createGain();
-  windGain.gain.value = 0;
-  windSource.connect(windFilter);
-  windFilter.connect(windGain);
-  windGain.connect(mix);
-  windSource.start();
+  const noiseSource = context.createBufferSource();
+  noiseSource.buffer = noise;
+  noiseSource.loop = true;
+  noiseSource.start();
+
+  const engineOscillators: Synth['engineOscillators'] = [];
+  const addOscillator = (ratio: number, wave: PeriodicWave | null): OscillatorNode => {
+    const oscillator = context.createOscillator();
+    if (wave) oscillator.setPeriodicWave(wave);
+    oscillator.start();
+    engineOscillators.push({ oscillator, ratio });
+    return oscillator;
+  };
+
+  // Engine: two slightly detuned exhaust pulses ring fixed airframe resonances,
+  // then saturate together, which fills in the gaps between pulses. A
+  // throttle-controlled low-pass takes the edge off.
+  const engineGain = createGain(context, 0);
+  const engineFilter = createFilter(context, 'lowpass', 1_400, 0.5);
+  const saturation = context.createWaveShaper();
+  saturation.curve = createSaturationCurve(5);
+  const exhaust = createFilter(context, 'highpass', 90, 0.7);
+  connectChain(
+    exhaust,
+    createFilter(context, 'peaking', 520, 1, 6),
+    createFilter(context, 'peaking', 1_250, 1.2, 5),
+    saturation,
+    engineFilter,
+    engineGain,
+    mix
+  );
+  const wave = createEngineWave(context);
+  // Slow pitch wander, in cents, so a steady cruise does not become a flat drone.
+  const wander = createGain(context, 7);
+  const wanderSource = context.createOscillator();
+  wanderSource.frequency.value = 0.6;
+  wanderSource.start();
+  wanderSource.connect(wander);
+  for (const [ratio, level] of [[0.5, 0.65], [0.5035, 0.25]]) {
+    const oscillator = addOscillator(ratio, wave);
+    wander.connect(oscillator.detune);
+    connectChain(oscillator, createGain(context, level), exhaust);
+  }
+
+  // Propeller: air noise chopped once per blade pass.
+  const propChop = createGain(context, 0.35);
+  const chopDepth = createGain(context, 0.35);
+  addOscillator(1, null).connect(chopDepth);
+  chopDepth.connect(propChop.gain);
+  connectChain(noiseSource, createFilter(context, 'bandpass', 1_000, 0.6), propChop, engineFilter);
+
+  // Wind: noise through a band-pass that rises with airspeed.
+  const windFilter = createFilter(context, 'bandpass', 300, 0.6);
+  const windGain = createGain(context, 0);
+  connectChain(noiseSource, windFilter, windGain, mix);
 
   return {
     context, mix, master, noise, engineOscillators, engineFilter, engineGain, windFilter, windGain,
@@ -105,6 +186,10 @@ export class FlightAudio {
   private unavailable = false;
   private lastUpdateTime = Number.NEGATIVE_INFINITY;
   private muteTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly rampTargets = new Map<AudioParam, number>();
+
+  /** Called whenever getStatus() may have changed. */
+  onStatusChange: () => void = () => {};
 
   constructor(private readonly environment: FlightAudioEnvironment) {
     let stored: string | null = null;
@@ -120,17 +205,39 @@ export class FlightAudio {
     return { ...this.preferences };
   }
 
+  /** The browser can refuse, pause, or interrupt sound, so report what it does. */
+  getStatus(): FlightAudioStatus {
+    if (this.preferences.muted) return 'muted';
+    if (this.unavailable) return 'unavailable';
+    return this.synth?.context.state === 'running' ? 'playing' : 'blocked';
+  }
+
+  /** Sound button: start sound if it is wanted but not playing, otherwise mute. */
+  toggle(): void {
+    const { volume, muted } = this.preferences;
+    if (muted) {
+      // Unmuting at zero would look broken, so return to an audible level.
+      this.setPreferences({
+        muted: false,
+        volume: volume === 0 ? DEFAULT_AUDIO_PREFERENCES.volume : volume,
+      });
+    } else if (this.getStatus() === 'playing') {
+      this.setPreferences({ muted: true });
+    }
+    this.handleGesture();
+  }
+
   /** Call from a user gesture; browsers refuse to start audio otherwise. */
   handleGesture(): void {
     if (this.preferences.muted || this.environment.isHidden()) return;
     if (!this.synth && !this.unavailable) {
       try {
-        this.synth = buildSynth(
-          this.environment.createContext(),
-          volumeToGain(this.preferences)
-        );
+        const context = this.environment.createContext();
+        this.synth = buildSynth(context, volumeToGain(this.preferences));
+        context.addEventListener('statechange', () => this.onStatusChange());
       } catch (error) {
         this.unavailable = true;
+        this.onStatusChange();
         console.warn('Sound is unavailable:', error);
         return;
       }
@@ -164,6 +271,7 @@ export class FlightAudio {
     } else {
       this.syncPlayback();
     }
+    this.onStatusChange();
   }
 
   /** Follow the plane. Safe to call every frame. */
@@ -200,7 +308,7 @@ export class FlightAudio {
     debrisFilter.frequency.setValueAtTime(3_500, start);
     debrisFilter.frequency.exponentialRampToValueAtTime(120, end);
     const debrisGain = context.createGain();
-    debrisGain.gain.setValueAtTime(0.5, start);
+    debrisGain.gain.setValueAtTime(2.4, start);
     debrisGain.gain.exponentialRampToValueAtTime(0.001, end);
     debris.connect(debrisFilter);
     debrisFilter.connect(debrisGain);
@@ -213,7 +321,7 @@ export class FlightAudio {
     impact.frequency.setValueAtTime(130, start);
     impact.frequency.exponentialRampToValueAtTime(32, start + 0.4);
     const impactGain = context.createGain();
-    impactGain.gain.setValueAtTime(0.5, start);
+    impactGain.gain.setValueAtTime(0.7, start);
     impactGain.gain.exponentialRampToValueAtTime(0.001, start + 0.6);
     impact.connect(impactGain);
     impactGain.connect(mix);
@@ -226,6 +334,9 @@ export class FlightAudio {
   }
 
   private ramp(param: AudioParam, target: number, time: number): void {
+    // Steady flight repeats the same targets; do not grow the timeline forever.
+    if (this.rampTargets.get(param) === target) return;
+    this.rampTargets.set(param, target);
     param.setTargetAtTime(target, time, RAMP_SECONDS);
   }
 
@@ -243,41 +354,49 @@ export class FlightAudio {
 
 let flightAudio: FlightAudio | null = null;
 
+/** True for gestures the sound toggle handles itself, so they do not count twice. */
+export function isSoundToggleEvent(
+  event: Pick<Event, 'type' | 'target'> & { code?: string }
+): boolean {
+  if (event.type === 'keydown') return event.code === 'KeyM';
+  const target = event.target as Partial<Element> | null;
+  return Boolean(target?.closest?.('#sound-btn'));
+}
+
+const BUTTON_LABELS: Record<FlightAudioStatus, string> = {
+  playing: 'Mute sound (M)',
+  muted: 'Unmute sound (M)',
+  blocked: 'Turn on sound (M)',
+  unavailable: 'Sound is unavailable',
+};
+
 function initSoundControls(audio: FlightAudio): void {
   const button = document.getElementById('sound-btn');
   const slider = document.getElementById('sound-volume') as HTMLInputElement | null;
   if (!button || !slider) return;
 
   const renderControls = (): void => {
-    const { volume, muted } = audio.getPreferences();
-    const label = muted ? 'Unmute sound (M)' : 'Mute sound (M)';
-    button.classList.toggle('muted', muted);
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    slider.value = String(Math.round(volume * 100));
-  };
-  const toggleMute = (): void => {
-    const { volume, muted } = audio.getPreferences();
-    // Unmuting at zero would look broken, so return to an audible level.
-    audio.setPreferences({ muted: !muted, ...(muted && volume === 0 ? { volume: 0.5 } : {}) });
-    audio.handleGesture();
-    renderControls();
+    const status = audio.getStatus();
+    button.dataset.status = status;
+    button.title = BUTTON_LABELS[status];
+    button.setAttribute('aria-label', BUTTON_LABELS[status]);
+    slider.value = String(Math.round(audio.getPreferences().volume * 100));
   };
 
-  button.addEventListener('click', toggleMute);
+  button.addEventListener('click', () => audio.toggle());
   document.addEventListener('keydown', event => {
     if (event.code !== 'KeyM' || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (isFormControlKey(event.target, event.code)) return;
-    toggleMute();
+    audio.toggle();
   });
   slider.addEventListener('input', () => {
     const volume = Number(slider.value) / 100;
     audio.setPreferences({ volume, muted: volume === 0 });
     audio.handleGesture();
-    renderControls();
   });
   // Hand the arrow keys back to the plane after a drag.
   slider.addEventListener('pointerup', () => slider.blur());
+  audio.onStatusChange = renderControls;
   renderControls();
 }
 
@@ -298,7 +417,9 @@ export function initFlightAudio(): void {
   flightAudio = audio;
 
   for (const type of GESTURE_EVENTS) {
-    window.addEventListener(type, () => audio.handleGesture(), { capture: true, passive: true });
+    window.addEventListener(type, event => {
+      if (!isSoundToggleEvent(event)) audio.handleGesture();
+    }, { capture: true, passive: true });
   }
   document.addEventListener('visibilitychange', () => audio.handleVisibilityChange());
   initSoundControls(audio);

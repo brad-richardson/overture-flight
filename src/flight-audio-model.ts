@@ -19,7 +19,7 @@ export interface AudioPreferences {
 }
 
 export const DEFAULT_AUDIO_PREFERENCES: Readonly<AudioPreferences> = {
-  volume: 0.5,
+  volume: 0.7,
   muted: false,
 };
 
@@ -48,12 +48,12 @@ export function computeFlightSound(speed: number, throttleCommand: number): Flig
   const airspeed = clamp01(speed / FLIGHT.MAX_SPEED);
 
   return {
-    engineFrequency: lerp(42, 105, load),
-    engineCutoff: lerp(280, 1_300, load),
-    engineGain: lerp(0.2, 0.42, load),
+    engineFrequency: lerp(48, 108, load),
+    engineCutoff: lerp(1_400, 3_000, load),
+    engineGain: lerp(0.14, 0.34, load),
     windFrequency: lerp(300, 1_500, airspeed),
     // Dynamic pressure grows with the square of airspeed.
-    windGain: 0.5 * airspeed * airspeed,
+    windGain: 0.4 * airspeed * airspeed,
   };
 }
 

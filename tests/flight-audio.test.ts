@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FlightAudio } from '../src/flight-audio.js';
+import { FlightAudio, isSoundToggleEvent } from '../src/flight-audio.js';
 import {
   computeFlightSound,
   DEFAULT_AUDIO_PREFERENCES,
@@ -22,7 +22,10 @@ function fakeNode() {
     gain: fakeParam(),
     frequency: fakeParam(),
     Q: fakeParam(),
+    detune: fakeParam(),
     threshold: fakeParam(),
+    knee: fakeParam(),
+    setPeriodicWave: vi.fn(),
     connect: vi.fn(),
     disconnect: vi.fn(),
     start: vi.fn(),
@@ -31,8 +34,15 @@ function fakeNode() {
 }
 
 function fakeContext() {
+  let onStateChange = () => {};
+  const setState = (state: string) => {
+    context.state = state;
+    onStateChange();
+  };
   const context = {
     state: 'suspended',
+    addEventListener: vi.fn((_type: string, listener: () => void) => { onStateChange = listener; }),
+    setState,
     currentTime: 0,
     sampleRate: 100,
     destination: {},
@@ -40,12 +50,14 @@ function fakeContext() {
     createOscillator: vi.fn(fakeNode),
     createBiquadFilter: vi.fn(fakeNode),
     createDynamicsCompressor: vi.fn(fakeNode),
+    createWaveShaper: vi.fn(fakeNode),
+    createPeriodicWave: vi.fn(() => ({})),
     createBufferSource: vi.fn(fakeNode),
     createBuffer: vi.fn((_channels: number, length: number) => ({
       getChannelData: () => new Float32Array(length),
     })),
-    resume: vi.fn(async () => { context.state = 'running'; }),
-    suspend: vi.fn(async () => { context.state = 'suspended'; }),
+    resume: vi.fn(async () => { setState('running'); }),
+    suspend: vi.fn(async () => { setState('suspended'); }),
   };
   return context;
 }
@@ -79,6 +91,13 @@ describe('flight sound mapping', () => {
     expect(computeFlightSound(150, 0).windGain)
       .toBeCloseTo(computeFlightSound(75, 0).windGain * 4);
     expect(computeFlightSound(75, 1).windGain).toBe(computeFlightSound(75, 0).windGain);
+  });
+
+  it('leaves the engine bright enough for a phone speaker at any throttle', () => {
+    // Phone speakers play almost nothing below about 400 Hz.
+    for (const speed of [0, 15, 80, 150]) {
+      expect(computeFlightSound(speed, 0).engineCutoff).toBeGreaterThan(1_000);
+    }
   });
 
   it('stays finite and bounded outside the flight envelope', () => {
@@ -179,7 +198,7 @@ describe('flight audio lifecycle', () => {
     audio.setPreferences({ volume: 0.8 });
     audio.setPreferences({ muted: true });
     expect(storage.setItem).toHaveBeenLastCalledWith(
-      'overture-flight:audio',
+      'overture-flight:audio-v2',
       '{"volume":0.8,"muted":true}'
     );
   });
@@ -199,6 +218,88 @@ describe('flight audio lifecycle', () => {
     audio.crash();
     expect(createContext).toHaveBeenCalledOnce();
     expect(audio.getPreferences().volume).toBe(0.1);
+    expect(audio.getStatus()).toBe('unavailable');
     warn.mockRestore();
+  });
+
+  it('does not pile up automation while the plane flies steadily', () => {
+    const { audio, context } = setup();
+    audio.handleGesture();
+    const rampCount = () => [
+      ...context.createGain.mock.results.map(result => result.value.gain),
+      ...context.createOscillator.mock.results.map(result => result.value.frequency),
+      ...context.createBiquadFilter.mock.results.map(result => result.value.frequency),
+    ].reduce((count, param) => count + param.setTargetAtTime.mock.calls.length, 0);
+    audio.update(80, 0, 0);
+    const settled = rampCount();
+    expect(settled).toBeGreaterThan(0);
+    audio.update(80, 0, 1_000);
+    expect(rampCount()).toBe(settled);
+    audio.update(90, 0, 2_000);
+    expect(rampCount()).toBeGreaterThan(settled);
+  });
+});
+
+describe('sound button', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('does not claim to be playing before a gesture', () => {
+    expect(setup().audio.getStatus()).toBe('blocked');
+    expect(setup('{"volume":0.3,"muted":true}').audio.getStatus()).toBe('muted');
+  });
+
+  it('starts sound, rather than muting, when the browser held it back', () => {
+    const { audio, context } = setup();
+    // iOS Safari: releasing a long joystick hold is not a user activation.
+    context.resume.mockImplementationOnce(() => {
+      context.setState('interrupted');
+      return new Promise<void>(() => {});
+    });
+    audio.handleGesture();
+    expect(audio.getStatus()).toBe('blocked');
+
+    audio.toggle();
+    vi.runAllTimers();
+    expect(audio.getStatus()).toBe('playing');
+    expect(audio.getPreferences().muted).toBe(false);
+  });
+
+  it('starts sound when it is the first thing tapped', () => {
+    const { audio } = setup();
+    audio.toggle();
+    vi.runAllTimers();
+    expect(audio.getStatus()).toBe('playing');
+  });
+
+  it('mutes when playing and unmutes at an audible volume', () => {
+    const { audio } = setup();
+    audio.handleGesture();
+    audio.setPreferences({ volume: 0 });
+    audio.toggle();
+    expect(audio.getStatus()).toBe('muted');
+    audio.toggle();
+    expect(audio.getStatus()).toBe('playing');
+    expect(audio.getPreferences()).toEqual(DEFAULT_AUDIO_PREFERENCES);
+  });
+
+  it('reports interruptions and recoveries', () => {
+    const { audio, context } = setup();
+    const statuses: string[] = [];
+    audio.onStatusChange = () => statuses.push(audio.getStatus());
+    audio.handleGesture();
+    context.setState('interrupted');
+    context.setState('running');
+    expect(statuses).toEqual(['playing', 'blocked', 'playing']);
+  });
+
+  it('leaves its own taps and the M key to the toggle', () => {
+    const inside = { closest: () => ({}) } as unknown as EventTarget;
+    const outside = { closest: () => null } as unknown as EventTarget;
+    expect(isSoundToggleEvent({ type: 'pointerup', target: inside })).toBe(true);
+    expect(isSoundToggleEvent({ type: 'pointerup', target: outside })).toBe(false);
+    expect(isSoundToggleEvent({ type: 'click', target: null })).toBe(false);
+    expect(isSoundToggleEvent({ type: 'keydown', code: 'KeyM', target: outside })).toBe(true);
+    expect(isSoundToggleEvent({ type: 'keydown', code: 'KeyW', target: outside })).toBe(false);
   });
 });
