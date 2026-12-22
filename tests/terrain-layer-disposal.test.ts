@@ -108,12 +108,6 @@ vi.mock('../src/feature-picker.js', () => ({
   unregisterTileForLazyPicking: vi.fn(),
 }));
 
-vi.mock('../src/semaphore.js', () => ({
-  getTileSemaphore: () => null,
-  PrioritySemaphore: class { run = <T>(create: () => T): T => create(); },
-  TilePriority: { Z14_GROUND: 0, EXPANDED_TERRAIN: 1 },
-}));
-
 vi.mock('../src/profiling/tile-profiler.js', () => ({
   startTile: vi.fn(),
   endTile: vi.fn(),

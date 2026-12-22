@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
-import { lngLatToTile, loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
+import { loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
 import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
 import {
   isUndergroundBuilding,
@@ -10,7 +10,7 @@ import { getBuildingAtlas } from './building-atlas.js';
 import { registerBuildingColliders, unregisterBuildingColliders } from './collision.js';
 import { storeFeatures, removeStoredFeatures } from './feature-picker.js';
 import type { StoredFeature } from './feature-picker.js';
-import { getTileSemaphore, TilePriority } from './semaphore.js';
+import { tileQueue } from './tile-queue.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
 import { getBuildingGeometryWorkerPool, getMVTWorkerPool } from './workers/index.js';
 import { showNoBuildingsNotice } from './ui.js';
@@ -168,7 +168,7 @@ export async function createBuildingsForTile(
   const loadOrigin = getSceneOriginForWorker();
   loadingBuildingTiles.set(tileKey, loadEpoch);
 
-  // Starting the workers can take long. Wait before taking a permit, because the ground needs those too.
+  // Starting the workers can take long. Wait before queueing, because far ground waits for the queue.
   // Without the ones that read map tiles, the page reads them itself.
   if (WORKERS.MVT_ENABLED) await getMVTWorkerPool().initialize();
   if (WORKERS.BUILDING_GEOMETRY_ENABLED && !await getBuildingGeometryWorkerPool().isWorkerSupported()) {
@@ -178,19 +178,9 @@ export async function createBuildingsForTile(
     return null;
   }
 
-  // Use semaphore to limit concurrent tile processing (maintains 60fps)
-  // Ground tiles load first, except that the buildings around the plane don't wait for all of them
-  const semaphore = getTileSemaphore();
-  const [hereX, hereY] = lngLatToTile(viewer.lng, viewer.lat, tileZ);
-  const isHere = tileX === hereX && tileY === hereY;
   try {
-    if (semaphore) {
-      return await semaphore.run(
-        () => createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin),
-        isHere ? TilePriority.BUILDINGS_HERE : TilePriority.BUILDINGS
-      );
-    }
-    return await createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin);
+    return await tileQueue.run('buildings', () =>
+      createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin));
   } catch (error) {
     // A stale request must not delete state owned by a newer same-key request.
     if (finishBuildingLoad(tileKey, loadEpoch)) {
@@ -201,7 +191,7 @@ export async function createBuildingsForTile(
 }
 
 /**
- * Inner implementation of building tile creation (runs with semaphore permit)
+ * Inner implementation of building tile creation (runs when its turn comes)
  */
 async function createBuildingsForTileInner(
   tileX: number,

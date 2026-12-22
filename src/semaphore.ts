@@ -1,11 +1,10 @@
-import { TILE_CONCURRENCY, FETCH_CONCURRENCY } from './constants.js';
+import { FETCH_CONCURRENCY } from './constants.js';
 
 /**
  * Priority levels for tile processing
  * Lower number = higher priority (processed first)
  */
 export enum TilePriority {
-  BUILDINGS_HERE = 0, // Buildings around the plane, seen first after a start or teleport
   Z14_GROUND = 1,   // High-detail ground tiles (most important)
   BUILDINGS = 2,    // Buildings (can wait)
   EXPANDED_TERRAIN = 3, // Expanded terrain (lowest priority, terrain-only outer ring)
@@ -91,7 +90,6 @@ export class PrioritySemaphore {
    */
   getWaitingByPriority(): Record<TilePriority, number> {
     const counts = {
-      [TilePriority.BUILDINGS_HERE]: 0,
       [TilePriority.Z14_GROUND]: 0,
       [TilePriority.BUILDINGS]: 0,
       [TilePriority.EXPANDED_TERRAIN]: 0,
@@ -101,23 +99,6 @@ export class PrioritySemaphore {
     }
     return counts;
   }
-}
-
-// Shared singleton for tile loading concurrency
-let tileSemaphore: PrioritySemaphore | null = null;
-
-/**
- * Get the shared tile loading semaphore
- * Returns null if concurrency limiting is disabled
- */
-export function getTileSemaphore(): PrioritySemaphore | null {
-  if (!TILE_CONCURRENCY.ENABLED) {
-    return null;
-  }
-  if (!tileSemaphore) {
-    tileSemaphore = new PrioritySemaphore(TILE_CONCURRENCY.MAX_CONCURRENT);
-  }
-  return tileSemaphore;
 }
 
 // Shared singleton for network fetch concurrency
