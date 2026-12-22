@@ -45,10 +45,10 @@ const GAP_BYTE_MIN = ((ROAD_FIELD_OUTSIDE - 0.5) / ROAD_FIELD_SPAN) * 255;
 const GAP_BYTE_MAX = ((ROAD_FIELD_OUTSIDE + 1) / ROAD_FIELD_SPAN) * 255;
 
 /**
- * A path stops short of one of another color. Otherwise the two colors blend
- * from pixel to pixel along the edge, and it looks jagged.
+ * A line stops short of one of another color. Otherwise the two colors blend
+ * from pixel to pixel along the edge, and it looks jagged. Taxiways still join runways.
  */
-const DIFFERENT_TONE = 40;
+const getDifferentTone = (channel: number): number => (channel === PATH_CHANNEL ? 40 : 60);
 
 /** Up to a pixel outside a road, its tone still blends into the edge. */
 export const TONE_BYTE = ((ROAD_FIELD_OUTSIDE - 1) / ROAD_FIELD_SPAN) * 255;
@@ -68,6 +68,7 @@ function drawPiece(
   channel: number,
   tone: number | null
 ): void {
+  const differentTone = getDifferentTone(channel);
   const rounding = getRounding(halfWidth) ** 2;
   const height = Math.sqrt(halfWidth * halfWidth + rounding) + ROAD_FIELD_OUTSIDE;
   const reach = Math.sqrt(height * height - rounding);
@@ -108,7 +109,8 @@ function drawPiece(
       const index = (y * size + x) * ROAD_FIELD_CHANNELS;
       const previous = field[index + channel];
       if (value <= previous) continue;
-      if (previous > TONE_BYTE && tone !== null && Math.abs(field[index + TONE_CHANNEL] - tone) > DIFFERENT_TONE) continue;
+      if (tone !== null && previous > TONE_BYTE
+        && Math.abs(field[index + TONE_CHANNEL] - tone) > differentTone) continue;
       field[index + channel] = Math.min(255, Math.round(value));
       // Roads come most important first, so a crossing keeps the bigger one.
       if (tone === null || previous >= EDGE_BYTE) continue;
@@ -151,6 +153,8 @@ export function buildRoadField(
  */
 function fillGaps(field: Uint8Array, channel: number, size: number): void {
   const row = size * ROAD_FIELD_CHANNELS;
+  const toTone = TONE_CHANNEL - channel;
+  const differentTone = getDifferentTone(channel);
   const source = field.slice();
   for (let y = 1; y < size - 1; y++) {
     const end = (y + 1) * row - ROAD_FIELD_CHANNELS + channel;
@@ -160,10 +164,8 @@ function fillGaps(field: Uint8Array, channel: number, size: number): void {
       let filled = value;
       for (const step of [ROAD_FIELD_CHANNELS, row - ROAD_FIELD_CHANNELS, row, row + ROAD_FIELD_CHANNELS]) {
         const lower = Math.min(source[i - step], source[i + step]);
-        const toTone = TONE_CHANNEL - channel;
-        if (lower > filled && Math.abs(source[i - step + toTone] - source[i + step + toTone]) < DIFFERENT_TONE) {
-          filled = lower;
-        }
+        if (lower <= filled) continue;
+        if (Math.abs(source[i - step + toTone] - source[i + step + toTone]) < differentTone) filled = lower;
       }
       field[i] = filled;
     }

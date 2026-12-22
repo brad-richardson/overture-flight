@@ -104,6 +104,17 @@ describe('road field', () => {
     expect(pathAt(field, 30, 34)).toBeCloseTo(0, 1);
   });
 
+  it('joins a taxiway to a runway, but keeps a dirt path off a paved one', () => {
+    const cross = (tone: number, other: number): Uint8Array => buildRoadField([
+      road([[0, 32], [63, 32]], 8, { priority: 9, tone }), road([[32, 0], [32, 63]], 4, { tone: other }),
+    ], BOUNDS, SIZE);
+    const airport = cross(0.5, 0.33);
+    const paths = cross(0.75, 1);
+    for (let y = 22; y <= 32; y++) expect(distanceAt(airport, 32, y)).toBeGreaterThan(0.5);
+    const lowest = Math.min(...[24, 25, 26, 27, 28].map(y => pathAt(paths, 32, y)));
+    expect(lowest).toBeLessThan(0);
+  });
+
   it('closes a gap too narrow to store between two paths, but not a wider one', () => {
     const paths = (gap: number): Uint8Array => buildRoadField([
       road([[0, 20], [63, 23]], 4, { tone: 0.75 }),
