@@ -49,7 +49,7 @@ import { preloadElevationTiles, unloadDistantElevationTiles, getTerrainHeightAsy
 import { StartupElevationCoordinator } from './startup-elevation.js';
 import { DEFAULT_LOCATION, ELEVATION, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPANDED_TERRAIN } from './constants.js';
 import { initializeOvertureSources } from './overture-sources.js';
-import { getLoadingGate } from './loading-gate.js';
+import { hideLoadingNotice, onFirstPicture, onGroundLoaded } from './loading-notice.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
 import { setRoadDetail } from './road-detail.js';
 import { GRAPHICS_PRESETS, loadSettings, wantsAntialias, type Settings } from './settings.js';
@@ -572,7 +572,7 @@ async function updateTiles(
 
       tileMeshes.set(tile.key, meshes);
       tileRetries.forget(tile.key);
-      getLoadingGate().onTileLoaded();
+      onGroundLoaded();
 
       // Capture this specific tile instance and its generation. A late tree job
       // must satisfy both checks before it can become active.
@@ -1018,10 +1018,6 @@ async function init(): Promise<void> {
 
     setPlaneIdentity(PLANE_ID, PLANE_COLOR);
 
-    // Start loading gate indicator (non-blocking, just shows visual feedback)
-    const loadingGate = getLoadingGate();
-    loadingGate.start();
-
     // The first picture waits until everything can be drawn without a pause.
     // The tiles don't have to wait for that.
     await texturesPainted;
@@ -1039,9 +1035,12 @@ async function init(): Promise<void> {
     } else {
       requestAnimationFrame(gameLoop);
     }
+    // Runs right after gameLoop, in the same frame
+    requestAnimationFrame(onFirstPicture);
 
   } catch (error) {
     console.error('Failed to initialize:', error);
+    hideLoadingNotice();
     showError('Failed to start:', [(error as Error).message]);
   }
 }
