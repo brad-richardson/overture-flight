@@ -16,7 +16,7 @@ import type { BuildBuildingTilePayload } from '../src/workers/types.js';
 
 /** The worker's code, reached the way a browser would */
 class InlineWorker {
-  static scope = { onmessage: (_event: { data: unknown }) => {}, postMessage: (_message: unknown) => {} };
+  static scope = { name: '', onmessage: (_event: { data: unknown }) => {}, postMessage: (_message: unknown) => {} };
   onmessage = (_event: { data: unknown }): void => {};
 
   constructor() {
