@@ -12,18 +12,24 @@ vi.mock('../src/scene.js', () => ({
   refreshSunShadow: () => {},
 }));
 vi.mock('../src/tile-manager.js', () => ({
-  loadBuildingTile: async () => [HOUSE],
+  loadBuildingTile: async () => {
+    await getMVTWorkerPool().initialize(); // As the real one does
+    return [HOUSE];
+  },
   loadBuildingTileSource: async () => ({ x: 1, y: 1, z: 14, data: new ArrayBuffer(0) }),
+  lngLatToTile: () => [1, 1],
   tileToWorldBounds: () => ({ minX: 0, maxX: 1, minZ: 0, maxZ: 1 }),
 }));
 vi.mock('../src/building-atlas.js', () => ({ getBuildingAtlas: () => null }));
 
 import { createBuildingsForTile, invalidateBuildingLoads } from '../src/buildings.js';
-import { getTileSemaphore } from '../src/semaphore.js';
-import { resetBuildingGeometryWorkerPool } from '../src/workers/index.js';
+import { getTileSemaphore, TilePriority } from '../src/semaphore.js';
+import { getMVTWorkerPool, resetBuildingGeometryWorkerPool, resetMVTWorkerPool } from '../src/workers/index.js';
 
 /** When the script of each next worker is there: after some seconds, never, or it fails. */
 let starts: (number | 'never' | 'fails')[];
+/** The same for the workers that read map tiles. */
+let readerStart: number | 'never';
 let built: number;
 let created: number;
 
@@ -33,9 +39,10 @@ class FakeWorker {
   private readonly started: Promise<void>;
   private stopped = false;
 
-  constructor() {
-    created++;
-    const start = starts.length > 1 ? starts.shift()! : starts[0];
+  constructor(url: URL) {
+    const isReader = url.pathname.includes('mvt-parse');
+    if (!isReader) created++;
+    const start = isReader ? readerStart : starts.length > 1 ? starts.shift()! : starts[0];
     this.started = new Promise(resolve => {
       if (start === 'fails') setTimeout(() => { if (!this.stopped) this.onerror({ message: 'no network' }); }, 10);
       else if (start !== 'never') setTimeout(resolve, start * 1000);
@@ -67,7 +74,9 @@ describe('starting the building workers', () => {
     for (const method of ['warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {});
     mocks.showNoBuildingsNotice.mockClear();
     [built, created] = [0, 0];
+    readerStart = 0;
     resetBuildingGeometryWorkerPool();
+    resetMVTWorkerPool();
     invalidateBuildingLoads();
   });
 
@@ -77,8 +86,9 @@ describe('starting the building workers', () => {
     vi.restoreAllMocks();
   });
 
-  it('waits for a slow network without holding up the ground', async () => {
-    starts = [20];
+  it.each([[20, 0], [0, 20]])('waits %i and %i s for workers without holding up the ground', async (start, reader) => {
+    starts = [start];
+    readerStart = reader;
     const permits = getTileSemaphore()!.getAvailable();
     const tiles = [load(1), load(2), load(3)];
     await vi.advanceTimersByTimeAsync(19_000);
@@ -87,6 +97,21 @@ describe('starting the building workers', () => {
     await Promise.all(tiles);
     expect(built).toBe(3);
     expect(mocks.showNoBuildingsNotice).not.toHaveBeenCalled();
+  });
+
+  it('builds the tile around the plane before the rest of the ground', async () => {
+    starts = [1];
+    const order: string[] = [];
+    const semaphore = getTileSemaphore()!;
+    const ground = Array.from({ length: 10 }, (_, i) => semaphore.run(async () => {
+      order.push(`ground ${i}`);
+      await new Promise(resolve => setTimeout(resolve, 600));
+    }, TilePriority.Z14_GROUND));
+    const buildings = [2, 1].map(x => load(x).then(() => order.push(`buildings ${x}`)));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await Promise.all([...ground, ...buildings]);
+    expect(order.indexOf('buildings 1')).toBeLessThan(order.indexOf('ground 9'));
+    expect(order.at(-1)).toBe('buildings 2');
   });
 
   it.each(['fails', 'never'] as const)('tries again when the first try %s', async first => {

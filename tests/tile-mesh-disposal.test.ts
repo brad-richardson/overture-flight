@@ -34,6 +34,7 @@ vi.mock('../src/tile-manager.js', () => ({
 }));
 
 vi.mock('../src/workers/index.js', () => ({
+  getMVTWorkerPool: () => ({ initialize: async () => true }),
   getBuildingGeometryWorkerPool: () => ({
     isWorkerSupported: async () => true,
     createBuildingGeometry: async () => ({ geometry: TRIANGLE(), colliders: [] }),

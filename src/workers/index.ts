@@ -1666,7 +1666,8 @@ export class FullPipelineWorkerPool {
         };
       }
 
-      awakeTimeout(() => {
+      // Timeout after 5 seconds
+      setTimeout(() => {
         for (const state of this.workers) {
           if (!state.ready) {
             state.ready = true; // Mark as ready even if no signal
@@ -1679,7 +1680,7 @@ export class FullPipelineWorkerPool {
         }
         originalHandlers.clear();
         resolve();
-      }, WORKER_START_LIMIT_MS);
+      }, 5000);
     });
 
     // Check OffscreenCanvas support
@@ -1688,7 +1689,7 @@ export class FullPipelineWorkerPool {
       try {
         const checkId = crypto.randomUUID();
         const supported = await new Promise<boolean>((resolve) => {
-          const timeout = awakeTimeout(() => resolve(false), 3000);
+          const timeout = setTimeout(() => resolve(false), 3000);
 
           const handler = (event: MessageEvent) => {
             if (event.data.id === checkId) {
