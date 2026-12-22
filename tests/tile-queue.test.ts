@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TileQueue, type TileWork } from '../src/tile-queue.js';
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -16,6 +16,8 @@ function setUp() {
 }
 
 describe('tile queue', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it('works on three ground tiles at a time, in the order they came', async () => {
     const { started, add, end } = setUp();
     for (const name of ['a', 'b', 'c', 'd', 'e']) void add('ground', name);
@@ -68,6 +70,35 @@ describe('tile queue', () => {
     for (const kind of ['ground', 'buildings'] as const) void add(kind, kind);
     await settle();
     expect(started.slice(6)).toEqual(['ground', 'buildings']);
+  });
+
+  it.each(['ground', 'buildings'] as const)('takes the place of %s that get no answer after a while', async kind => {
+    vi.useFakeTimers();
+    const { queue, started, add, end } = setUp();
+    void add(kind, 'stuck');
+    void add('farGround', 'far');
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(started).toEqual(['stuck']);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(started).toEqual(['stuck', 'far']);
+
+    // An answer after all frees no second place.
+    void add(kind, 'next');
+    vi.useRealTimers();
+    await end('stuck');
+    expect(queue.countRunning(kind)).toBe(1);
+  });
+
+  it('frees every place at a teleport, only once', async () => {
+    const { queue, started, add, end } = setUp();
+    for (const name of ['old 1', 'old 2', 'old 3']) void add('ground', name);
+    await settle();
+    queue.freeAll();
+    for (const name of ['new 1', 'new 2', 'new 3', 'new 4']) void add('ground', name);
+    await settle();
+    expect(started.slice(3)).toEqual(['new 1', 'new 2', 'new 3']);
+    await end('old 1');
+    expect(queue.countRunning('ground')).toBe(3);
   });
 
   it('goes on after a failure', async () => {

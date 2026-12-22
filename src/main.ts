@@ -54,7 +54,7 @@ import { FrameStats } from './frame-stats.js';
 import { createCopyButton, PerfRecorder } from './perf-recorder.js';
 import { initSettingsPanel } from './settings-panel.js';
 import { ResolutionScaler } from './resolution-scaler.js';
-import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
+import { initFeaturePicker, clearAllFeatures } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
 import { onGraphicsLost } from './renderer/renderer-factory.js';
 import * as THREE from 'three';
@@ -441,8 +441,8 @@ async function guardSceneGroup(
 /**
  * Load every required layer for a core tile as one bundle. Layer factories add
  * their groups to the scene before resolving, so wait for every task to settle
- * and dispose successful siblings if any required layer rejects. The last try
- * keeps what did load instead.
+ * and dispose successful siblings if any required layer rejects. If there
+ * will be no other try, keep what did load instead.
  */
 async function loadCoreTileBundle(
   x: number,
@@ -450,7 +450,7 @@ async function loadCoreTileBundle(
   z: number,
   viewer: { lng: number; lat: number },
   isStillCurrent: () => boolean,
-  isLastTry: boolean
+  isLastFailure: (error: unknown) => boolean
 ): Promise<TileMeshes> {
   const tasks: Promise<THREE.Group | null>[] = GROUND_TEXTURE.ENABLED
     ? [
@@ -489,7 +489,7 @@ async function loadCoreTileBundle(
   const failure = results.find(
     (result): result is PromiseRejectedResult => result.status === 'rejected'
   );
-  if (failure && isLastTry) {
+  if (failure && isLastFailure(failure.reason)) {
     console.error(`Gave up on a part of tile ${z}/${x}/${y}:`, failure.reason);
   } else if (failure) {
     disposeTileMeshes(meshes);
@@ -558,7 +558,7 @@ async function updateTiles(
       tile.z,
       { lng, lat },
       () => tileLifecycle.isCurrent(loadToken),
-      tileRetries.isLastTry(tile.key)
+      error => tileLifecycle.isCurrent(loadToken) && tileRetries.failed(tile.key, error)
     ).then(meshes => {
       if (!tileLifecycle.isCurrent(loadToken)) {
         // A teleport changed the scene origin while this work was in flight.
@@ -568,6 +568,7 @@ async function updateTiles(
       }
 
       tileMeshes.set(tile.key, meshes);
+      tileRetries.forget(tile.key);
       getLoadingGate().onTileLoaded();
 
       // Capture this specific tile instance and its generation. A late tree job
@@ -586,13 +587,7 @@ async function updateTiles(
         }
       });
     }).catch(e => {
-      // Only the owner may clean key-scoped registrations. This remains true for
-      // a superseded generation until its finally block releases the slot.
-      if (tileLifecycle.owns(loadToken)) {
-        unregisterTileForLazyPicking(`ground-${tile.key}`);
-      }
       if (loadToken.generation === tileLifecycle.generation) {
-        tileRetries.failed(tile.key);
         console.warn(`Failed to load tile ${tile.key}:`, e);
       }
     }).finally(() => {
