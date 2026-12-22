@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { findBuildingInSight } from './collision.js';
 import { getScene, getCamera, getRenderer, worldToGeo } from './scene.js';
-import { loadBaseTile, loadTransportationTile, lngLatToTile, getTileZoom } from './tile-manager.js';
+import { isBuildingFeature, isUndergroundBuilding } from './building-materials.js';
+import {
+  loadBaseTile,
+  loadBuildingTile,
+  loadTransportationTile,
+  lngLatToTile,
+  getTileZoom,
+  type ParsedFeature,
+} from './tile-manager.js';
 import { getWrappedTileNeighborhood } from './tile-coordinates.js';
 
 /**
@@ -47,7 +55,9 @@ const CLICK_THRESHOLD = 5; // pixels - max movement to consider a click vs drag
 
 // Lazy loading state
 // Tiles are registered during creation but features are only loaded when picking is enabled
-const registeredTiles = new Map<string, { x: number; y: number; z: number }>();
+type FeatureLoader = (x: number, y: number, z: number) => Promise<ParsedFeature[]>;
+
+const registeredTiles = new Map<string, { x: number; y: number; z: number; load: FeatureLoader }>();
 const loadedTiles = new Set<string>();
 let isLoadingFeatures = false;
 
@@ -136,13 +146,37 @@ export function clearAllFeatures(): void {
  * Register a tile for lazy feature loading
  * Called during tile creation - does NOT fetch features
  */
-export function registerTileForLazyPicking(x: number, y: number, z: number, key: string): void {
-  registeredTiles.set(key, { x, y, z });
+export function registerTileForLazyPicking(
+  x: number,
+  y: number,
+  z: number,
+  key: string,
+  load: FeatureLoader = loadGroundFeatures
+): void {
+  registeredTiles.set(key, { x, y, z, load });
 
   // If picking is already enabled, load features for this tile
   if (isEnabled && !loadedTiles.has(key)) {
-    loadFeaturesForTile(key, x, y, z);
+    loadFeaturesForTile(key);
   }
+}
+
+/** Register a tile's buildings, which load when picking is enabled like the ground does. */
+export function registerBuildingsForPicking(x: number, y: number, z: number, key: string): void {
+  registerTileForLazyPicking(x, y, z, key, loadBuildingFeatures);
+}
+
+async function loadGroundFeatures(x: number, y: number, z: number): Promise<ParsedFeature[]> {
+  const [baseFeatures, transportFeatures] = await Promise.all([
+    loadBaseTile(x, y, z),
+    loadTransportationTile(x, y, z),
+  ]);
+  return [...baseFeatures, ...transportFeatures].filter(f => RENDERED_LAYERS.includes(f.layer || ''));
+}
+
+async function loadBuildingFeatures(x: number, y: number, z: number): Promise<ParsedFeature[]> {
+  const features = await loadBuildingTile(x, y, z);
+  return features.filter(f => isBuildingFeature(f) && !isUndergroundBuilding(f));
 }
 
 /**
@@ -157,19 +191,14 @@ export function unregisterTileForLazyPicking(key: string): void {
 /**
  * Load features for a single tile
  */
-async function loadFeaturesForTile(key: string, x: number, y: number, z: number): Promise<void> {
-  if (loadedTiles.has(key)) return;
+async function loadFeaturesForTile(key: string): Promise<void> {
+  const tile = registeredTiles.get(key);
+  if (!tile || loadedTiles.has(key)) return;
 
   try {
-    const [baseFeatures, transportFeatures] = await Promise.all([
-      loadBaseTile(x, y, z),
-      loadTransportationTile(x, y, z),
-    ]);
+    const features = await tile.load(tile.x, tile.y, tile.z);
 
-    // Filter to only pickable layers and convert to StoredFeature format
-    const allFeatures = [...baseFeatures, ...transportFeatures];
-    const storedFeatures: StoredFeature[] = allFeatures
-      .filter(f => RENDERED_LAYERS.includes(f.layer || ''))
+    const storedFeatures: StoredFeature[] = features
       .filter(f => f.type === 'Polygon' || f.type === 'MultiPolygon' ||
                    f.type === 'LineString' || f.type === 'MultiLineString')
       .map(f => ({
@@ -216,7 +245,7 @@ async function loadFeaturesForRegisteredTiles(): Promise<void> {
     for (let i = 0; i < tilesToLoad.length; i += BATCH_SIZE) {
       const batch = tilesToLoad.slice(i, i + BATCH_SIZE);
       await Promise.all(
-        batch.map(([key, { x, y, z }]) => loadFeaturesForTile(key, x, y, z))
+        batch.map(([key]) => loadFeaturesForTile(key))
       );
     }
 

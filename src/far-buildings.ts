@@ -1,15 +1,13 @@
 import * as THREE from 'three';
 import { getScene, getSceneOriginForWorker } from './scene.js';
-import { loadBuildingTile, lngLatToTile } from './tile-manager.js';
+import { loadBuildingTileSource, lngLatToTile } from './tile-manager.js';
 import { ELEVATION, FAR_BUILDINGS } from './constants.js';
-import { isBuildingFeature, isUndergroundBuilding } from './building-materials.js';
 import { createBuildingMesh, DEFAULT_BUILDING_HEIGHT, getBuildingElevationConfig, LODLevel } from './buildings.js';
 import { TilePriority } from './semaphore.js';
-import { getBuildingGeometryWorkerPool, type BuildingFeatureInput } from './workers/index.js';
+import { getBuildingGeometryWorkerPool } from './workers/index.js';
 import { TileLifecycleCoordinator } from './tile-lifecycle-coordinator.js';
 import { getWrappedTileRing, wrappedTileChebyshevDistance } from './tile-coordinates.js';
 import { orderTilesAhead } from './tile-order.js';
-import { isSkylineBuilding } from './skyline-filter.js';
 
 /**
  * Simplified buildings just beyond the core tiles.
@@ -68,29 +66,23 @@ async function loadFarTile(x: number, y: number, key: string): Promise<void> {
   if (!token) return;
 
   try {
-    const loaded = await loadBuildingTile(x, y, ZOOM, TilePriority.EXPANDED_TERRAIN);
+    const source = await loadBuildingTileSource(x, y, ZOOM, TilePriority.EXPANDED_TERRAIN);
     if (!lifecycle.isCurrent(token)) return;
 
-    const features: BuildingFeatureInput[] = [];
-    for (const feature of loaded) {
-      if (!isBuildingFeature(feature) || isUndergroundBuilding(feature)) continue;
-      const input = feature as unknown as BuildingFeatureInput;
-      if (isSkylineBuilding(input)) features.push(input);
-    }
-
     let mesh: THREE.Mesh | null = null;
-    if (features.length > 0) {
-      const result = await getBuildingGeometryWorkerPool().createBuildingGeometry(
-        features,
-        getSceneOriginForWorker(),
-        x,
-        y,
-        ZOOM,
-        LODLevel.LOW,
-        DEFAULT_BUILDING_HEIGHT,
-        getBuildingElevationConfig(),
-        ELEVATION.VERTICAL_EXAGGERATION
-      );
+    if (source) {
+      const result = await getBuildingGeometryWorkerPool().createBuildingGeometry({
+        source,
+        skylineOnly: true,
+        origin: getSceneOriginForWorker(),
+        tileX: x,
+        tileY: y,
+        tileZ: ZOOM,
+        lodLevel: LODLevel.LOW,
+        defaultHeight: DEFAULT_BUILDING_HEIGHT,
+        elevationConfig: getBuildingElevationConfig(),
+        verticalExaggeration: ELEVATION.VERTICAL_EXAGGERATION,
+      });
       if (!lifecycle.isCurrent(token)) return;
       if (result.geometry) {
         mesh = createBuildingMesh(result.geometry);

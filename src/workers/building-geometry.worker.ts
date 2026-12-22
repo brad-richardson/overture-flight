@@ -3,13 +3,14 @@
  * Offloads CPU-intensive building extrusion from the main thread
  *
  * Benefits:
- * - No main thread blocking during building geometry generation
+ * - Parsing and building both happen here, so features never cross the main thread
  * - Uses earcut for fast polygon triangulation (no Three.js dependency)
  * - Transfers Float32Array buffers (zero-copy)
  */
 
-import type { WorkerRequest, WorkerResponse, CreateBuildingGeometryPayload } from './types.js';
+import type { WorkerRequest, WorkerResponse } from './types.js';
 import { buildBuildingGeometry, getBuildingTransferables } from './building-geometry-builder.js';
+import { readBuildingTile } from './building-tile.js';
 
 /**
  * Handle incoming messages from the main thread
@@ -31,10 +32,11 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       }
 
       case 'CREATE_BUILDING_GEOMETRY': {
-        const payload = request.payload as CreateBuildingGeometryPayload;
+        const { source, skylineOnly = false, ...options } = request.payload;
+        const features = readBuildingTile(source, options.tileX, options.tileY, options.tileZ, skylineOnly);
 
         // Build geometry buffers (async for elevation fetching)
-        buildBuildingGeometry(payload).then(result => {
+        buildBuildingGeometry({ ...options, features }).then(result => {
           // Get transferable buffers for zero-copy transfer
           const transferables = getBuildingTransferables(result);
 

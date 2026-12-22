@@ -259,6 +259,21 @@ export interface CreateBuildingGeometryPayload {
   fullDetail?: boolean;
 }
 
+/** A downloaded building tile. Covers more than the wanted tile where the source stops at a lower zoom. */
+export interface BuildingTileSource {
+  x: number;
+  y: number;
+  z: number;
+  data: ArrayBuffer;
+}
+
+/** What the building worker needs to turn a downloaded tile into geometry. */
+export interface BuildBuildingTilePayload extends Omit<CreateBuildingGeometryPayload, 'features'> {
+  source: BuildingTileSource;
+  /** Keep only what is tall or large enough to see from a few kilometers away. */
+  skylineOnly?: boolean;
+}
+
 export interface BuildingGeometryBuffers {
   positions: Float32Array;
   /** Four signed bytes per vertex; the last is padding. */
@@ -369,7 +384,7 @@ export interface ProcessTreesResult {
  */
 export type WorkerRequest =
   | { type: 'CREATE_BASE_GEOMETRY'; id: string; payload: CreateBaseGeometryPayload }
-  | { type: 'CREATE_BUILDING_GEOMETRY'; id: string; payload: CreateBuildingGeometryPayload }
+  | { type: 'CREATE_BUILDING_GEOMETRY'; id: string; payload: BuildBuildingTilePayload }
   | { type: 'PARSE_MVT'; id: string; payload: ParseMVTPayload }
   | { type: 'DECODE_ELEVATION'; id: string; payload: DecodeElevationPayload }
   | { type: 'PROCESS_TREES'; id: string; payload: ProcessTreesPayload }

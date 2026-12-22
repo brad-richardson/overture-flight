@@ -22,15 +22,8 @@ vi.mock('../src/scene.js', async () => {
   };
 });
 
-const footprint = {
-  type: 'Polygon',
-  coordinates: [[[0, 0], [0.001, 0], [0.001, 0.001], [0, 0]]],
-  properties: { height: 200 },
-  layer: 'building',
-};
-
 vi.mock('../src/tile-manager.js', () => ({
-  loadBuildingTile: async () => [footprint],
+  loadBuildingTileSource: async () => ({ x: 8192, y: 8192, z: 14, data: new ArrayBuffer(0) }),
   lngLatToTile: () => [8192, 8192],
   tileToWorldBounds: () => ({ minX: 0, maxX: 100, minZ: 0, maxZ: 100 }),
 }));
