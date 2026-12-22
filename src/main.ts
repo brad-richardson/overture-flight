@@ -22,7 +22,7 @@ import {
   resetCollisionSweep,
   suppressBuildingCollisionsUntilClear,
 } from './collision.js';
-import { updateHUD, showCrashMessage, showReloadNotice, updateAutopilotIndicator } from './ui.js';
+import { updateHUD, showCrashMessage, showGraphicsLostNotice, updateAutopilotIndicator } from './ui.js';
 import { initLazyMinimap, updateLazyMinimap } from './minimap-loader.js';
 import { initTileManager, getTilesToLoad, getTilesToUnload, clearDistantWaterPolygonCache } from './tile-manager.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from './buildings.js';
@@ -946,7 +946,7 @@ async function init(): Promise<void> {
     // Initialize Three.js scene
     const { renderer } = await initScene({ antialias });
     perfRecorder?.watchRenderer(renderer, getRendererType());
-    onGraphicsLost(renderer, () => showReloadNotice('The graphics stopped working.'));
+    onGraphicsLost(renderer, showGraphicsLostNotice);
 
     // Apply saved settings before the first tiles load
     applySettings(settings);
