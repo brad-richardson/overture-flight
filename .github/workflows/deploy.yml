@@ -42,7 +42,6 @@ jobs:
         run: npm run build
         env:
           VITE_BASE_PATH: /overture-flight/
-          VITE_PARTYKIT_HOST: flight-sim.brad-richardson.partykit.dev
 
       - name: Verify production entry asset
         run: |
@@ -149,7 +148,6 @@ jobs:
         run: npm run build
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/pr-preview/pr-${{ github.event.number }}/
-          VITE_PARTYKIT_HOST: flight-sim.brad-richardson.partykit.dev
 
       - name: Deploy PR Preview
         if: github.event.action == 'closed' || success()

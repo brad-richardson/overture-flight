@@ -1,7 +1,8 @@
 # Multiplayer 3D Flight Simulator - Implementation Plan
 
 > Historical design document: this records the original implementation plan
-> and is not a specification of the current code. See `README.md`, `TODO.md`,
+> and is not a specification of the current code. Multiplayer was removed in
+> December 2026 after the hosted PartyKit platform shut down. See `README.md`, `TODO.md`,
 > and the source tree for current behavior and commands.
 
 ## Project Overview

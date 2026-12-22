@@ -2,7 +2,7 @@
 
 [![Play Now](https://img.shields.io/badge/Play%20Now-Live%20Demo-brightgreen?logo=github)](https://brad-richardson.github.io/overture-flight/)
 
-A multiplayer 3D flight simulator built with Three.js using real-world building and terrain data from Overture Maps. Fly over cities worldwide with realistic physics, dynamic terrain, and real-time multiplayer.
+A 3D flight simulator built with Three.js using real-world building and terrain data from Overture Maps. Fly over cities worldwide with realistic physics and dynamic terrain.
 
 ## Features
 
@@ -26,11 +26,6 @@ A multiplayer 3D flight simulator built with Three.js using real-world building 
 - **Settings** - Control sensitivity and graphics quality, saved in your browser
 - **Minimap** - MapLibre-powered local navigation with position, search, and teleport controls
 - **Collision detection** - Crash into buildings or terrain triggers respawn
-
-### Multiplayer
-- **Real-time sync** - Position updates at 20Hz via PartyKit WebSocket
-- **Player colors** - 8 distinct colors automatically assigned to players
-- **Player list** - See all connected pilots in the UI
 
 ### Performance
 - **WebGPU & WebGL** - Supports both renderers with optimized shaders
@@ -74,15 +69,7 @@ Start the Vite frontend:
 npm run dev
 ```
 
-The frontend runs at http://localhost:3000. For local multiplayer, start the
-PartyKit server in a second terminal:
-
-```bash
-npm run party:dev
-```
-
-PartyKit listens at http://localhost:1999 by default. The frontend can still be
-developed without it, but multiplayer will be unavailable.
+The frontend runs at http://localhost:3000.
 
 ### Production Build
 
@@ -107,8 +94,6 @@ src/
 ├── elevation.ts               # Terrain elevation from Terrarium tiles
 ├── collision.ts               # Ground/building collision detection
 ├── sky.ts                     # Sky dome and atmosphere
-├── network.ts                 # PartyKit WebSocket client
-├── interpolation.ts           # Smooth multiplayer movement
 ├── minimap.ts                 # MapLibre-based minimap
 ├── random-location.ts         # Destinations for the random button
 ├── search-rate-limiter.ts     # Limits location searches
@@ -118,7 +103,7 @@ src/
 ├── feature-modal.ts           # Property display UI
 ├── mobile-controls.ts         # Touch controls for mobile
 ├── keyboard-target.ts         # Keeps typing in form controls from flying the plane
-├── ui.ts                      # HUD, search, player list
+├── ui.ts                      # HUD, search
 ├── constants.ts               # Configuration values
 │
 ├── ground-texture/            # Texture-based ground rendering
@@ -142,9 +127,6 @@ src/
 │
 └── renderer/                  # Renderer utilities
     └── renderer-factory.ts    # WebGL/WebGPU creation
-
-party/
-└── index.ts                   # PartyKit multiplayer server
 ```
 
 ## Data Sources
@@ -162,7 +144,6 @@ See [ATTRIBUTION.md](ATTRIBUTION.md) for complete attribution and licensing info
 - [Three.js](https://threejs.org/) - 3D rendering (WebGL & WebGPU)
 - [Vite](https://vitejs.dev/) - Build tool
 - [TypeScript](https://www.typescriptlang.org/) - Type-safe JavaScript
-- [PartyKit](https://partykit.io/) - Multiplayer infrastructure
 - [PMTiles](https://protomaps.com/docs/pmtiles) - Cloud-optimized map tiles
 - [Overture Maps](https://overturemaps.org/) - Open map data
 - [MapLibre GL](https://maplibre.org/) - Minimap rendering
@@ -177,7 +158,6 @@ Key environment variables:
 | `VITE_BASE_PMTILES_URL` | Base layer PMTiles source |
 | `VITE_TRANSPORTATION_PMTILES_URL` | Roads PMTiles source |
 | `VITE_DIVISIONS_PMTILES_URL` | Administrative boundaries PMTiles source |
-| `VITE_PARTYKIT_HOST` | Multiplayer server host |
 | `VITE_PROFILING` | Enable performance profiling |
 | `VITE_WORKER_BUDGET` | Optional total browser-worker budget. Automatic sizing reserves only active protocols and otherwise follows available logical cores. |
 | `VITE_BUILDING_ATLAS` | Set to `false` to disable procedural building facade textures. |
