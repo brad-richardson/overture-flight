@@ -31,9 +31,9 @@ vi.mock('../src/cache/indexed-db-texture-cache.js', () => ({
 }));
 vi.mock('../src/compress-bytes.js', () => ({ decompressBytes: async () => new Uint8Array(1) }));
 
-import { clearAllExpandedTiles, createExpandedGroundForTile } from '../src/ground-texture/expanded-ground-layer.js';
+import { clearAllExpandedTiles, createExpandedGroundForTile, queueExpandedTiles } from '../src/ground-texture/expanded-ground-layer.js';
 import { clearAllGroundTiles, createGroundForTile } from '../src/ground-texture/ground-layer.js';
-import { getTileSemaphore } from '../src/semaphore.js';
+import { tileQueue } from '../src/tile-queue.js';
 import { getFullPipelineWorkerPool, resetFullPipelineWorkerPool } from '../src/workers/index.js';
 
 /** When each next worker is ready: after some seconds, never, or its script fails. The last one repeats. */
@@ -79,11 +79,8 @@ class FakeWorker {
 }
 
 const seconds = (count: number) => vi.advanceTimersByTimeAsync(count * 1000);
-const freePlaces = (): number => getTileSemaphore()!.getAvailable();
 
 describe('starting the ground workers', () => {
-  let places: number;
-
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('Worker', FakeWorker);
@@ -94,7 +91,6 @@ describe('starting the ground workers', () => {
     resetFullPipelineWorkerPool();
     clearAllGroundTiles();
     clearAllExpandedTiles();
-    places = freePlaces();
   });
 
   afterEach(() => {
@@ -103,14 +99,13 @@ describe('starting the ground workers', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps no loading place while they start, for near and far tiles', async () => {
+  it('holds up no buildings while they start, and then loads near and far tiles', async () => {
     starts = [20];
     const tiles = [createGroundForTile(1, 1, 14), createGroundForTile(2, 1, 14), createExpandedGroundForTile(3, 1, 14)];
     await seconds(19);
-    expect(freePlaces()).toBe(places);
+    expect(await tileQueue.run('buildings', async () => 'built')).toBe('built');
     await seconds(2);
     expect((await Promise.all(tiles)).every(Boolean)).toBe(true);
-    expect(freePlaces()).toBe(places);
   });
 
   it('shows ground stored on the device without them', async () => {
@@ -182,10 +177,9 @@ describe('starting the ground workers', () => {
     const before = created;
     expect(await createGroundForTile(12, 1, 14)).toBeNull();
     expect(created).toBe(before);
-    expect(freePlaces()).toBe(places);
   });
 
-  it('paints a few at a time, nearest first, and keeps no loading place meanwhile', async () => {
+  it('paints a few at a time, nearest first, and none for a world that is gone', async () => {
     starts = [0];
     void getFullPipelineWorkerPool().initialize();
     await seconds(1);
@@ -193,7 +187,6 @@ describe('starting the ground workers', () => {
     const tiles = [21, 22, 23, 24, 25].map(x => createGroundForTile(x, 1, 14).catch(() => null));
     await seconds(1);
     expect(asked).toEqual([21, 22, 23]);
-    expect(freePlaces()).toBe(places);
     resetFullPipelineWorkerPool();
     await seconds(1);
     await Promise.all(tiles);
@@ -212,5 +205,23 @@ describe('starting the ground workers', () => {
     const again = createGroundForTile(13, 1, 14);
     await seconds(1);
     expect(await again).not.toBeNull();
+  });
+
+  it('tries a far tile that always breaks its worker only a few times', async () => {
+    starts = [0];
+    void getFullPipelineWorkerPool().initialize();
+    await seconds(1);
+    let tries = 0;
+    for (let tenths = 0; tenths < 3000; tenths++) {
+      queueExpandedTiles([{ x: 31, y: 1, z: 14, key: 'expanded-14/31/1' }]);
+      for (const worker of workers) worker.answers = false;
+      await seconds(0.1);
+      const asks = asked.filter(x => x === 31).length;
+      if (asks > tries) {
+        tries = asks;
+        for (const worker of [...workers]) worker.onerror({ message: 'out of memory' });
+      }
+    }
+    expect(tries).toBe(4);
   });
 });

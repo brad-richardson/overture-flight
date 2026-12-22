@@ -8,7 +8,7 @@ import { hasRaisedStreets } from '../road-detail.js';
 import {
   geoToWorld, getRendererType, getSceneOriginForWorker, refreshSunShadow,
 } from '../scene.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
+import { tileQueue } from '../tile-queue.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -92,8 +92,7 @@ async function buildRoadMesh(
     grids,
     raiseAll: hasRaisedStreets(),
   }) : null);
-  const semaphore = isUrgent ? null : getTileSemaphore();
-  const data = await (semaphore ? semaphore.run(build, TilePriority.BRIDGES) : build());
+  const data = await (isUrgent ? build() : tileQueue.run('bridges', build));
   if (!data || !isCurrent()) return null;
   const mesh = createRoadMesh(data, material);
   mesh.position.set(center.x, 0, center.z);

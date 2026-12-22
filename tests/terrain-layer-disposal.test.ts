@@ -10,7 +10,6 @@ const state = vi.hoisted(() => ({
   }>,
   failElevation: false,
   roads: async (): Promise<unknown> => null,
-  semaphore: null as unknown,
   /** For each painted tile, whether its bridges were left out. */
   omitted: [] as boolean[],
 }));
@@ -118,12 +117,6 @@ vi.mock('../src/feature-picker.js', () => ({
   unregisterTileForLazyPicking: vi.fn(),
 }));
 
-vi.mock('../src/semaphore.js', () => ({
-  getTileSemaphore: () => state.semaphore,
-  PrioritySemaphore: class { run = <T>(create: () => T): T => create(); },
-  TilePriority: { Z14_GROUND: 0, BRIDGES: 1, EXPANDED_TERRAIN: 2 },
-}));
-
 vi.mock('../src/profiling/tile-profiler.js', () => ({
   startTile: vi.fn(),
   endTile: vi.fn(),
@@ -135,6 +128,7 @@ vi.mock('../src/profiling/tile-profiler.js', () => ({
 
 import { setRoadDetail } from '../src/road-detail.js';
 import { getScene } from '../src/scene.js';
+import { tileQueue } from '../src/tile-queue.js';
 import {
   clearAllGroundTiles,
   createGroundForTile,
@@ -153,7 +147,6 @@ beforeEach(() => {
   state.quads.length = 0;
   state.failElevation = false;
   state.roads = async () => null;
-  state.semaphore = null;
   state.omitted.length = 0;
   setRoadDetail('raised');
 });
@@ -359,36 +352,30 @@ describe('3D roads of a core tile', () => {
   });
 
   it('do not keep other tiles from loading while they are awaited', async () => {
-    let free = true;
-    state.semaphore = {
-      run: async (create: () => Promise<unknown>) => {
-        expect(free).toBe(true); // Room for one tile at a time
-        free = false;
-        try { return await create(); } finally { free = true; }
-      },
-    };
     await createExpandedGroundForTile(30, 31, 14);
     state.roads = () => new Promise(() => {});
     void createGroundForTile(30, 31, 14);
     await new Promise(resolve => setTimeout(resolve, 20));
+    expect(tileQueue.countRunning('ground')).toBe(0);
     expect(hasExpandedTile(30, 31, 14)).toBe(true);
     expect(await createGroundForTile(60, 61, 14)).not.toBeNull();
     clearAllGroundTiles();
   });
 
   it('wait for their turn, unless a far tile is kept for them', async () => {
-    const priorities: number[] = [];
-    state.semaphore = {
-      run: (create: () => Promise<unknown>, priority: number) => { priorities.push(priority); return create(); },
-    };
     state.roads = async () => roads;
-    await createGroundForTile(70, 71, 14);
-    await vi.waitFor(() => expect(priorities).toEqual([0, 1]));
-
     await createExpandedGroundForTile(80, 81, 14);
+    let finish = (): void => {};
+    const otherGround = tileQueue.run('ground', () => new Promise<void>(resolve => { finish = resolve; }));
     const awaited = await createGroundForTile(80, 81, 14);
     expect(roadsOf(awaited!)).toBeDefined();
-    expect(priorities).toEqual([0, 1, 2, 0]);
+
+    const group = await createGroundForTile(70, 71, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(roadsOf(group!)).toBeUndefined();
+    finish();
+    await otherGround;
+    await vi.waitFor(() => expect(roadsOf(group!)).toBeDefined());
   });
 
   it('are not built at all where bridges are painted', async () => {
