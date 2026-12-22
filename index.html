@@ -24,6 +24,39 @@
       left: 0;
       width: 100%;
       height: 100%;
+      /* The sky, until the first picture */
+      background: linear-gradient(#aac4e2, #c3d9ea);
+    }
+
+    #loading-notice {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 1400;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.7);
+      color: white;
+      font-size: 16px;
+      pointer-events: none;
+    }
+
+    #loading-notice::before {
+      content: '';
+      width: 18px;
+      height: 18px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-top-color: white;
+      border-radius: 50%;
+      animation: loading-spin 1s linear infinite;
+    }
+
+    @keyframes loading-spin {
+      to { transform: rotate(360deg); }
     }
 
     #hud {
@@ -952,6 +985,8 @@
 </head>
 <body>
   <div id="map"></div>
+
+  <div id="loading-notice" role="status">Loading…</div>
 
   <div id="hud">
     <div class="stat">
