@@ -385,9 +385,9 @@ export function parseMVT(
 
 /**
  * Parse MVT data asynchronously using web worker (if enabled)
- * Falls back to synchronous parsing on main thread if workers disabled
+ * Falls back to synchronous parsing on main thread if workers are disabled or fail
  *
- * @param data - MVT tile ArrayBuffer (NOTE: this buffer is transferred to worker and becomes unusable)
+ * @param data - MVT tile ArrayBuffer
  * @param tileX - Tile X coordinate
  * @param tileY - Tile Y coordinate
  * @param zoom - Zoom level
@@ -413,9 +413,10 @@ export async function parseMVTAsync(
     mark(`mvt:parse:async:start:${tileKey}`);
   }
 
+  const pool = getMVTWorkerPool();
   try {
-    const pool = getMVTWorkerPool();
-    const result = await pool.parseMVT(data, tileX, tileY, zoom, layerName);
+    // The worker takes what it is sent, so keep the original for the page.
+    const result = await pool.parseMVT(data.slice(0), tileX, tileY, zoom, layerName);
 
     // Convert CompactFeature[] back to ParsedFeature[]
     const features = result.features.map(compactFeatureToFeature);
@@ -429,11 +430,10 @@ export async function parseMVTAsync(
 
     return features;
   } catch (error) {
-    // Fall back to synchronous parsing if worker fails
+    // A teleport stops the workers, and then nobody wants this tile any more.
+    if (pool !== getMVTWorkerPool()) return [];
     console.warn(`MVT worker parsing failed for ${tileKey}, falling back to main thread:`, error);
-    // Note: data may be transferred and unusable, so we can't fall back
-    // Return empty array to prevent errors
-    return [];
+    return parseMVT(data, tileX, tileY, zoom, layerName);
   }
 }
 
