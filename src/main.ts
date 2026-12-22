@@ -1,4 +1,4 @@
-import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, refreshSunShadow, updateHaze, getRenderer, setShadowsEnabled } from './scene.js';
+import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, updateSunShadow, updatePlaneShadow, refreshSunShadow, updateHaze, getRenderer, setShadowsEnabled } from './scene.js';
 import {
   initControls,
   updatePlane,
@@ -711,6 +711,7 @@ function gameLoop(time: number): void {
   // Update sky system (clouds, atmospheric effects)
   updateSkySystem(cappedDelta);
   updateSunShadow(planeState, terrainHeight);
+  updatePlaneShadow(planeState, terrainHeight, getGroundHeight);
 
   // Render the scene
   render();
