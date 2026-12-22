@@ -24,6 +24,8 @@ import type {
   LandcoverTreeConfig,
   ElevationConfig,
 } from './types.js';
+import { WorkerBrokenError } from '../retry-pauses.js';
+import { tileQueue } from '../tile-queue.js';
 import { awakeTimeout } from './awake-timeout.js';
 import { getWorkerPoolSize } from './budget.js';
 
@@ -1706,7 +1708,7 @@ export class FullPipelineWorkerPool {
     if (!state) return;
 
     state.worker.terminate();
-    this.rejectTasks(workerIndex);
+    this.rejectTasks(workerIndex, state.ready);
     if (state.ready) {
       this.replaceWorker(workerIndex);
     } else {
@@ -1717,17 +1719,18 @@ export class FullPipelineWorkerPool {
     }
   }
 
-  private rejectTasks(workerIndex: number): void {
+  private rejectTasks(workerIndex: number, wasReady: boolean): void {
     for (const [id, task] of this.pendingTasks) {
       if (task.workerIndex !== workerIndex) continue;
       clearTimeout(task.timeoutId);
       this.pendingTasks.delete(id);
-      task.reject(new Error('Full pipeline worker failed'));
+      // Before it was ready, the tile can't have been the cause.
+      task.reject(new (wasReady ? WorkerBrokenError : Error)('Full pipeline worker failed'));
     }
   }
 
   private replaceWorker(workerIndex: number): void {
-    this.rejectTasks(workerIndex); // Those sent since it failed
+    this.rejectTasks(workerIndex, false); // Those sent since it failed
     try {
       const state = this.createWorker(workerIndex);
       this.workers[workerIndex] = state;
@@ -2284,4 +2287,5 @@ export function cancelWorkerTasksForWorldChange(): void {
   resetBuildingGeometryWorkerPool();
   resetFullPipelineWorkerPool();
   resetTreeProcessingWorkerPool();
+  tileQueue.freeAll();
 }

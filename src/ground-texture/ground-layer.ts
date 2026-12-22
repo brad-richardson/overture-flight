@@ -152,10 +152,6 @@ async function createGroundForTileInner(
     profiler.recordCacheMiss();
   }
 
-  // Register tile for lazy feature picking
-  // Features are only loaded when user enables feature picking in settings
-  registerTileForLazyPicking(tileX, tileY, tileZ, key);
-
   if (!texture) {
     // Full pipeline: fetches, parses, renders all in worker (avoids structured clone overhead)
     profiler.startPhase(key, 'fullPipeline');
@@ -220,6 +216,10 @@ async function createGroundForTileInner(
       key,
     });
     quadTransferredToActiveTile = true;
+
+    // Register tile for lazy feature picking
+    // Features are only loaded when user enables feature picking in settings
+    registerTileForLazyPicking(tileX, tileY, tileZ, key);
 
     // Add to scene
     scene.add(group);

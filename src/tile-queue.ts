@@ -19,26 +19,47 @@ const RULES: Record<TileWork, Rule> = {
   farGround: { limit: EXPANDED_TERRAIN.MAX_CONCURRENT, after: ['ground', 'buildings'] },
 };
 
+/** After this time a tile gives up its place, in milliseconds. A download can go without an answer for ever. */
+const PLACE_LIMIT_MS = 30_000;
+
+interface Item {
+  kind: TileWork;
+  start: () => void;
+}
+
 /** Decides when work on a tile may start. Within a kind, first come, first served. */
 export class TileQueue {
-  private waiting: Array<{ kind: TileWork; start: () => void }> = [];
-  private readonly running = new Map<TileWork, number>();
+  private waiting: Item[] = [];
+  private readonly running = new Set<Item>();
 
   async run<T>(kind: TileWork, work: () => Promise<T>): Promise<T> {
-    await new Promise<void>(start => {
-      this.waiting.push({ kind, start });
+    const item: Item = { kind, start: () => {} };
+    await new Promise<void>(resolve => {
+      item.start = resolve;
+      this.waiting.push(item);
       this.startNext();
     });
+    const limit = setTimeout(() => this.leave(item), PLACE_LIMIT_MS);
     try {
       return await work();
     } finally {
-      this.running.set(kind, this.countRunning(kind) - 1);
-      this.startNext();
+      clearTimeout(limit);
+      this.leave(item);
     }
   }
 
+  /** Free all places, because a teleport ended the work on these tiles. */
+  freeAll(): void {
+    this.running.clear();
+    this.startNext();
+  }
+
   countRunning(kind: TileWork): number {
-    return this.running.get(kind) ?? 0;
+    return [...this.running].filter(item => item.kind === kind).length;
+  }
+
+  private leave(item: Item): void {
+    if (this.running.delete(item)) this.startNext();
   }
 
   private startNext(): void {
@@ -47,7 +68,7 @@ export class TileQueue {
       if (this.countRunning(item.kind) >= limit) continue;
       if (after.some(kind => this.countRunning(kind) > 0)) continue;
       this.waiting.splice(this.waiting.indexOf(item), 1);
-      this.running.set(item.kind, this.countRunning(item.kind) + 1);
+      this.running.add(item);
       item.start();
     }
   }

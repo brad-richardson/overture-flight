@@ -169,10 +169,14 @@ export async function createExpandedGroundForTile(
   }
 
   try {
-    return await tileQueue.run('farGround', () =>
-      createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken));
+    const group = await tileQueue.run('farGround', async () => {
+      if (!expandedLifecycle.isCurrent(loadToken)) return null;
+      return await createExpandedGroundForTileInner(tileX, tileY, tileZ, key, loadToken);
+    });
+    retries.forget(key);
+    return group;
   } catch (error) {
-    if (expandedLifecycle.isCurrent(loadToken)) retries.failed(key);
+    if (expandedLifecycle.isCurrent(loadToken)) retries.failed(key, error);
     throw error;
   } finally {
     expandedLifecycle.release(loadToken);

@@ -7,6 +7,8 @@ const POOL_SIZE = 2;
 const mocks = vi.hoisted(() => ({
   showNoGroundNotice: vi.fn(),
   stored: undefined as object | undefined,
+  /** Tiles whose ground can be clicked. */
+  clickable: new Set<string>(),
 }));
 
 vi.mock('../src/workers/budget.js', () => ({ getWorkerPoolSize: () => 2 }));
@@ -24,7 +26,10 @@ vi.mock('../src/ground-texture/terrain-quad.js', () => ({
 vi.mock('../src/ground-texture/tile-elevation.js', () => ({ applyTileElevation: async () => {} }));
 vi.mock('../src/ground-texture/ground-tile-texture.js', () => ({ createGroundTexture: () => new THREE.Texture() }));
 vi.mock('../src/overture-sources.js', () => ({ getOvertureSources: () => ({ base: 'base', transportation: 'transportation' }) }));
-vi.mock('../src/feature-picker.js', () => ({ registerTileForLazyPicking: () => {}, unregisterTileForLazyPicking: () => {} }));
+vi.mock('../src/feature-picker.js', () => ({
+  registerTileForLazyPicking: (_x: number, _y: number, _z: number, key: string) => mocks.clickable.add(key),
+  unregisterTileForLazyPicking: (key: string) => mocks.clickable.delete(key),
+}));
 vi.mock('../src/cache/indexed-db-texture-cache.js', () => ({
   isTextureCacheEnabled: () => true, getCachedTexture: async () => mocks.stored, blobToImageBitmap: async () => ({}), cacheTexture: () => {},
 }));
@@ -32,8 +37,9 @@ vi.mock('../src/compress-bytes.js', () => ({ decompressBytes: async () => new Ui
 
 import { clearAllExpandedTiles, createExpandedGroundForTile, queueExpandedTiles } from '../src/ground-texture/expanded-ground-layer.js';
 import { clearAllGroundTiles, createGroundForTile } from '../src/ground-texture/ground-layer.js';
+import { WorkerBrokenError } from '../src/retry-pauses.js';
 import { tileQueue } from '../src/tile-queue.js';
-import { getFullPipelineWorkerPool, resetFullPipelineWorkerPool } from '../src/workers/index.js';
+import { cancelWorkerTasksForWorldChange, getFullPipelineWorkerPool, resetFullPipelineWorkerPool } from '../src/workers/index.js';
 
 /** When each next worker is ready: after some seconds, never, or its script fails. The last one repeats. */
 let starts: (number | 'never' | 'fails')[];
@@ -148,6 +154,7 @@ describe('starting the ground workers', () => {
     resetFullPipelineWorkerPool();
     await seconds(0);
     expect(await old).toBeNull();
+    expect(mocks.clickable.size).toBe(0);
     const before = created;
     starts = [0.2];
     const next = createGroundForTile(9, 1, 14);
@@ -201,9 +208,42 @@ describe('starting the ground workers', () => {
     await seconds(1);
     for (const worker of [...workers]) worker.onerror({ message: 'out of memory' });
     expect(await tile).toContain('worker failed');
+    expect(mocks.clickable.size).toBe(0);
     const again = createGroundForTile(13, 1, 14);
     await seconds(1);
     expect(await again).not.toBeNull();
+    expect(mocks.clickable.size).toBe(1);
+  });
+
+  it('tells a worker that broke down from one whose script never came', async () => {
+    starts = [0, 'never'];
+    void getFullPipelineWorkerPool().initialize();
+    await seconds(1);
+    for (const worker of workers) worker.answers = false;
+    const fail = async (x: number): Promise<unknown> => {
+      const tile = createGroundForTile(x, 1, 14).catch((error: unknown) => error);
+      await seconds(0.1);
+      for (const worker of [...workers]) worker.onerror({ message: 'gone' });
+      return tile;
+    };
+    expect(await fail(14)).toBeInstanceOf(WorkerBrokenError);
+    const later = await fail(15);
+    expect(later).toBeInstanceOf(Error);
+    expect(later).not.toBeInstanceOf(WorkerBrokenError);
+  });
+
+  it('is not held up after a teleport by a download that never ends', async () => {
+    starts = [0];
+    void tileQueue.run('buildings', () => new Promise(() => {}));
+    const old = createExpandedGroundForTile(41, 1, 14);
+    await seconds(1);
+    cancelWorkerTasksForWorldChange();
+    clearAllExpandedTiles();
+    const far = createExpandedGroundForTile(42, 1, 14);
+    await seconds(1);
+    expect(await old).toBeNull();
+    expect(await far).not.toBeNull();
+    expect(asked).not.toContain(41);
   });
 
   it('tries a far tile that always breaks its worker only a few times', async () => {
