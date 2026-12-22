@@ -20,6 +20,13 @@ function receive({ data: reply }: MessageEvent<RangeReply>): void {
   else caller?.reject(reply.isEtagMismatch ? new EtagMismatch(reply.error) : new Error(reply.error));
 }
 
+/** A reply arrived that can't be read, so nobody knows whose it was. */
+function failAll(): void {
+  const callers = [...waiting.values()];
+  waiting.clear();
+  for (const { reject } of callers) reject(new Error('Unreadable reply from the page'));
+}
+
 /** Call this before the worker sets its own `onmessage`, which must not see the page's first message. */
 export function joinSharedDownloads(scope: Pick<EventTarget, 'addEventListener'>): void {
   scope.addEventListener('message', event => {
@@ -28,6 +35,7 @@ export function joinSharedDownloads(scope: Pick<EventTarget, 'addEventListener'>
     event.stopImmediatePropagation();
     port = data.port;
     port.onmessage = receive;
+    port.onmessageerror = failAll;
   });
 }
 

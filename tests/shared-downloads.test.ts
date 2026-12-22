@@ -248,6 +248,30 @@ describe('worker connection', () => {
     b.stop();
   });
 
+  it('tells the worker when the data could not be sent', async () => {
+    const a = connect();
+    const post = vi.spyOn(MessagePort.prototype, 'postMessage');
+    const load = a.read(1);
+    await arrived(1);
+    post.mockImplementationOnce(() => { throw new Error('Out of memory'); });
+    fetches[0].finish();
+    await expect(load).rejects.toThrow('Out of memory');
+    post.mockRestore();
+    expect((await a.read(1)).data.byteLength).toBe(8);
+    a.stop();
+  });
+
+  it('gives up on what it asked for when a reply is unreadable', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const scope = new EventTarget();
+    joinSharedDownloads(scope);
+    scope.dispatchEvent(new MessageEvent('message', { data: { type: 'SHARED_DOWNLOADS', port: port2 } }));
+    const load = openTiles('roads').source.getBytes(1, 8);
+    port2.dispatchEvent(new Event('messageerror'));
+    await expect(load).rejects.toThrow('Unreadable reply');
+    port1.close();
+  });
+
   it('passes on that a file was replaced', async () => {
     const a = connect();
     const load = a.read(1);

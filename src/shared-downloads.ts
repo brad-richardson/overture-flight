@@ -212,17 +212,19 @@ export function openSharedTiles(url: string): PMTiles {
 export function serveDownloads(port: MessagePort, shared: SharedDownloads): () => void {
   const stopped = new AbortController();
   port.onmessage = async ({ data: { id, ...request } }: MessageEvent<RangeRequest & { id: number }>) => {
-    let reply: RangeReply;
+    const send = (reply: RangeReply): void => {
+      if (!stopped.signal.aborted) port.postMessage(reply);
+    };
     try {
-      reply = { id, response: await shared.getBytes(request, stopped.signal) };
+      // Sending copies the data, which can fail too, and the worker waits until it hears something.
+      send({ id, response: await shared.getBytes(request, stopped.signal) });
     } catch (error) {
-      reply = {
+      send({
         id,
         error: error instanceof Error ? error.message : String(error),
         isEtagMismatch: error instanceof EtagMismatch,
-      };
+      });
     }
-    if (!stopped.signal.aborted) port.postMessage(reply);
   };
   return () => {
     stopped.abort();
