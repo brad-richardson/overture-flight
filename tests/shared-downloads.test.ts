@@ -219,10 +219,10 @@ describe('worker connection', () => {
 
   it('a stopped worker does not break the others', async () => {
     const [a, b] = [connect(), connect()];
-    void a.read(1);
+    a.read(1).catch(() => {}); // Never answered
     await arrived(1);
     const joined = b.read(1);
-    void a.read(2);
+    a.read(2).catch(() => {});
     await arrived(2);
     await settle();
     a.stop();
