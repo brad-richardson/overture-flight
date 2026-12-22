@@ -13,6 +13,7 @@ import {
   isLine,
   isPolygon,
   landCoverSortKey,
+  OPEN_WATER_COLORS,
   varyColor,
   type PolygonFeature,
   type Surface,
@@ -92,6 +93,58 @@ function fillPolygon(ctx: AnyContext, feature: PolygonFeature, view: Projection,
   if (!tracePolygon(ctx, feature, view)) return;
   ctx.fillStyle = toCSS(color);
   ctx.fill('evenodd');
+}
+
+function isClockwise(ring: number[][]): boolean {
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    area += (ring[i][0] - ring[j][0]) * (ring[i][1] + ring[j][1]);
+  }
+  return area > 0;
+}
+
+/**
+ * Fill polygons as one shape. Filled one by one, both sides of an edge they
+ * share cover its pixels only partly, and what is below shows as a thin line.
+ */
+function fillTogether(ctx: AnyContext, features: readonly PolygonFeature[], view: Projection, color: number): void {
+  let started = false;
+  for (const feature of features) {
+    const parts = feature.type === 'Polygon'
+      ? [feature.coordinates as number[][][]]
+      : feature.coordinates as number[][][][];
+    for (const rings of parts) {
+      if (!rings?.[0]?.length || isOutside(rings[0], view, 0)) continue;
+      if (!started) ctx.beginPath();
+      started = true;
+      // Holes run the other way round, so that they stay open where polygons overlap.
+      rings.forEach((ring, i) => {
+        if (!ring?.length) return;
+        traceRing(ctx, isClockwise(ring) === (i === 0) ? ring : [...ring].reverse(), view);
+        ctx.closePath();
+      });
+    }
+  }
+  if (!started) return;
+  ctx.fillStyle = toCSS(color);
+  ctx.fill('nonzero');
+}
+
+/** Fill all water without seams, also where two kinds of it meet. */
+function paintWater(ctx: AnyContext, water: readonly PolygonFeature[], view: Projection): void {
+  const kinds = new Map<number, PolygonFeature[]>(OPEN_WATER_COLORS.map(color => [color, []]));
+  for (const feature of water) {
+    const color = getWaterColor(feature.properties);
+    const kind = kinds.get(color);
+    if (kind) kind.push(feature);
+    else kinds.set(color, [feature]);
+  }
+  // Each kind also goes below the next ones, so their shared edges only mix water.
+  const open = OPEN_WATER_COLORS.filter(color => kinds.get(color)!.length > 0);
+  open.forEach((color, i) => fillTogether(ctx, open.slice(i).flatMap(next => kinds.get(next)!), view, color));
+  for (const [color, features] of kinds) {
+    if (!OPEN_WATER_COLORS.includes(color)) fillTogether(ctx, features, view, color);
+  }
 }
 
 /** Stroke lines of one width together, fading those thinner than a pixel. */
@@ -202,7 +255,7 @@ export function renderTileTextureToCanvas(
   }
 
   // All the shores first, then all the water. Large bodies of water come cut
-  // into pieces, and this way the cuts never show.
+  // into pieces, and this way the cuts don't get a shore.
   const shorePixels = (SHORE_WIDTH * 2) / metersPerPixel;
   if (shorePixels >= 1) {
     ctx.strokeStyle = toCSS(SHORE_COLOR);
@@ -211,7 +264,7 @@ export function renderTileTextureToCanvas(
     for (const feature of water) if (tracePolygon(ctx, feature, view)) ctx.stroke();
     ctx.globalAlpha = 1;
   }
-  for (const feature of water) fillPolygon(ctx, feature, view, getWaterColor(feature.properties));
+  paintWater(ctx, water, view);
 
   paintSurfaces(ctx, built, view);
   paintRoads(ctx, roads, view, metersPerPixel);

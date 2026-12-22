@@ -17,6 +17,9 @@ export interface Surface {
 export const BASE_LAND_COLOR = 0x9ba67c;
 export const OCEAN_COLOR = 0x2f6786;
 const LAKE_COLOR = 0x3a7490;
+const WASTEWATER_COLOR = 0x5d7a7c;
+/** Colors of water that can run into other water, unlike a pool. */
+export const OPEN_WATER_COLORS: readonly number[] = [OCEAN_COLOR, LAKE_COLOR, WASTEWATER_COLOR];
 
 /**
  * Satellite land cover. It is coarse (10 m pixels merged into blobs), so it is
@@ -164,7 +167,7 @@ export function getWaterColor(properties: Record<string, unknown>): number {
   switch (text(properties.class) || text(properties.subtype)) {
     case 'swimming_pool': return 0x7dbccb;
     case 'fountain': return 0x7fb6c4;
-    case 'wastewater': return 0x5d7a7c;
+    case 'wastewater': return WASTEWATER_COLOR;
     case 'lake': case 'pond': case 'reservoir': case 'basin': case 'water':
       return LAKE_COLOR;
     // Rivers run into the sea and into docks, so they share its color.
