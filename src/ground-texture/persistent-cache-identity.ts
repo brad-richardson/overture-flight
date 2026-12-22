@@ -4,7 +4,7 @@
  * Bump this whenever styling, layer composition, rendering, or encoding changes
  * can make an existing persisted ground texture visually stale.
  */
-export const GROUND_TEXTURE_RENDER_VERSION = 5;
+export const GROUND_TEXTURE_RENDER_VERSION = 6;
 
 export interface GroundTextureCacheIdentity {
   baseSource: string;

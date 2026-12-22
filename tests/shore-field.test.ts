@@ -111,14 +111,16 @@ describe('shore field', () => {
   const strip = (width: number, slope: number, from = -10, to = 74): number[][] =>
     [[from, 0], [to, 0], [to, width], [from, width], [from, 0]]
       .map(([x, y]) => toLngLat([x, y - width / 2 + 25.3 + slope * (x - 20)]));
+  const between = (at: (x: number, y: number) => number, x: number, y: number): number => {
+    const [i, j] = [Math.floor(x), Math.floor(y)];
+    const [a, b] = [x - i, y - j];
+    return (at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b;
+  };
   /** Lowest and highest value between pixels along the middle of a strip */
   const along = (at: (x: number, y: number) => number, slope: number): [number, number] => {
     const values: number[] = [];
     for (let x = 6; x < 58; x += 0.25) {
-      const y = 25.3 + slope * (x - 20);
-      const [i, j] = [Math.floor(x), Math.floor(y)];
-      const [a, b] = [x - i, y - j];
-      values.push((at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b);
+      values.push(between(at, x, 25.3 + slope * (x - 20)));
     }
     return [Math.min(...values), Math.max(...values)];
   };
@@ -162,6 +164,105 @@ describe('shore field', () => {
     }
     const beside = build([river(box(-20, 20, 90, 90)), area('infrastructure', 'pier', box(-20, 20.3, 90, 26))]);
     for (let x = 0; x < SIZE; x++) expect(beside(x, 20)).toBeLessThan(0);
+  });
+
+  it('keeps a strip of land between two ditches, however narrow they are', () => {
+    // Both the ditches and the strip are widened, and the strip wins.
+    for (const slope of [0, 0.13, 0.5]) {
+      const ditch = (shift: number): ParsedFeature =>
+        river(strip(0.5, slope).map(([lng, lat]) => [lng, lat - (shift / SIZE) * 0.002]));
+      expect(along(build([ditch(-0.55), ditch(0.55)]), slope)[1]).toBeLessThan(0);
+    }
+  });
+
+  it('leaves out piers that are hardly there, also at the tip of a needle', () => {
+    const sea = river(box(-20, -20, 90, 90));
+    for (const slope of [0, 0.13]) {
+      const at = build([sea, area('infrastructure', 'breakwater', strip(0.05, slope))]);
+      for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) expect(at(x, y)).toBeCloseTo(DEEP, 1);
+    }
+    // A pixel is just inside the tip, where it is wider than in the middle of its last piece.
+    const needle = [[34.5, 31.98], [33, 29.98], [29.75, 32.23], [32.75, 29.73], [31, 27.48], [34.5, 31.98]];
+    const at = build([sea, area('infrastructure', 'pier', needle.map(toLngLat))]);
+    expect(at(30, 32)).toBeGreaterThan(0);
+  });
+
+  /** A strip along a line, with sharp corners */
+  const bent = (line: number[][], width: number): number[][] => {
+    const ways = line.slice(1).map(([x, y], i) => {
+      const [dx, dy] = [x - line[i][0], y - line[i][1]];
+      return [dx / Math.hypot(dx, dy), dy / Math.hypot(dx, dy)];
+    });
+    const side = (shift: number): number[][] => line.map(([x, y], i) => {
+      const [before, after] = [ways[Math.max(0, i - 1)], ways[Math.min(ways.length - 1, i)]];
+      const [nx, ny] = [-before[1] - after[1], before[0] + after[0]];
+      const scale = shift / (before[0] * ny - before[1] * nx);
+      return [x + nx * scale, y + ny * scale];
+    });
+    const ring = [...side(width / 2), ...side(-width / 2).reverse()];
+    return [...ring, ring[0]].map(toLngLat);
+  };
+  const angles = Array.from({ length: 24 }, (_, i) => (i + 0.3) * (Math.PI / 12));
+
+  it('keeps narrow water and land apart from what is past their ends', () => {
+    const sea = river(box(-20, -20, 90, 90));
+    for (const isWater of [true, false]) {
+      for (const angle of angles) {
+        const point = (distance: number): [number, number] =>
+          [32.3 + distance * Math.cos(angle), 31.8 + distance * Math.sin(angle)];
+        const strips = [[-14, -0.7], [0.7, 14]].map(([from, to]) => bent([point(from), point(to)], 0.9));
+        const at = build(isWater
+          ? strips.map(ring => river(ring))
+          : [sea, ...strips.map(ring => area('infrastructure', 'pier', ring))]);
+        const sign = isWater ? 1 : -1;
+        const gap = Array.from({ length: 15 }, (_, i) => sign * between(at, ...point(i / 10 - 0.7)));
+        expect(Math.min(...gap)).toBeLessThan(0);
+        // It still comes close to its end.
+        for (const distance of [-1.3, 1.3]) expect(sign * between(at, ...point(distance))).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('draws bends in narrow water and land without gaps', () => {
+    const sea = river(box(-20, -20, 90, 90));
+    const everyWay = Array.from({ length: 24 }, (_, i) => i * 15);
+    // At the listed angles, a sharp bend falls apart if the ends that meet there are flat.
+    for (const [isWater, width, turn, ways] of [
+      [true, 0.6, 35, everyWay], [true, 0.6, -70, everyWay], [true, 0.2, 90, everyWay],
+      [true, 0.4, 120, [50, 60, 70, 80, 110, 250, 290, 310]],
+      [false, 0.6, 35, everyWay], [false, 0.6, -70, everyWay], [false, 0.5, 90, everyWay],
+      [false, 0.5, 120, [60, 80, 110, 130, 240, 290, 310, 320]],
+    ] as const) {
+      for (const way of ways) {
+        const [x, y] = [32.3, 31.8];
+        const [from, to] = [way, way + turn].map(degrees => (degrees * Math.PI) / 180);
+        const line = [
+          [x - 14 * Math.cos(from), y - 14 * Math.sin(from)], [x, y], [x + 14 * Math.cos(to), y + 14 * Math.sin(to)],
+        ];
+        const ring = bent(line, width);
+        const at = build(isWater ? [river(ring)] : [sea, area('infrastructure', 'pier', ring)]);
+        const values: number[] = [];
+        for (const end of [line[0], line[2]]) {
+          for (let t = 0; t < 0.4; t += 0.01) values.push(between(at, x + (end[0] - x) * t, y + (end[1] - y) * t));
+        }
+        const lowest = Math.min(...values.map(value => (isWater ? value : -value)));
+        expect(lowest, `${isWater ? 'water' : 'land'}, ${width} wide, ${turn} degrees at ${way}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('keeps a canal open where its banks jump a little', () => {
+    // From Amsterdam: 52.3443, 4.9243
+    const canal = [
+      [-9.25, 6.98], [-0.5, -0.77], [-1, -1.02], [18.75, -20.27], [19, -17.02], [0.75, 0.73],
+      [0.5, 0.23], [-3, 3.48], [-2.5, 3.98], [-4.5, 5.98], [-9.25, 6.98],
+    ].map(([x, y]) => toLngLat([x + 32, y + 32]));
+    const at = build([river(canal)]);
+    for (const [ax, ay, bx, by] of [[-3.5, 3, 0, -0.3], [0, -0.3, 6, -6.2]]) {
+      for (let t = 0; t <= 1; t += 0.02) {
+        expect(between(at, 32 + ax + (bx - ax) * t, 32 + ay + (by - ay) * t)).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('gives a narrow lake the color of a lake all along', () => {
