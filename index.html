@@ -723,6 +723,15 @@
       }
     }
 
+    /* Landscape phones: no room below the HUD, so put the player list beside it */
+    @media (max-height: 500px) {
+      #players {
+        top: 10px;
+        bottom: auto;
+        left: 180px;
+      }
+    }
+
     /* Prevent text selection on touch */
     #joystick-container,
     #throttle-container {
