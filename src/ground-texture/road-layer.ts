@@ -8,7 +8,7 @@ import { hasRaisedStreets } from '../road-detail.js';
 import {
   geoToWorld, getRendererType, getSceneOriginForWorker, refreshSunShadow,
 } from '../scene.js';
-import { getTileSemaphore, TilePriority } from '../semaphore.js';
+import { getTileSemaphore, PrioritySemaphore, TilePriority } from '../semaphore.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -21,6 +21,9 @@ const MESH_NAME = 'roads-3d';
 
 /** Waits before trying again to build the roads of a tile, in milliseconds. */
 const RETRY_DELAYS = [2000, 8000, 30_000];
+
+/** Few tiles get their roads at a time, because the same workers paint the ground. */
+const building = new PrioritySemaphore(2);
 
 function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
@@ -92,8 +95,12 @@ async function buildRoadMesh(
     grids,
     raiseAll: hasRaisedStreets(),
   }) : null);
-  const semaphore = isUrgent ? null : getTileSemaphore();
-  const data = await (semaphore ? semaphore.run(build, TilePriority.BRIDGES) : build());
+  const data = await (isUrgent ? build() : building.run(async () => {
+    // Wait until no ground or buildings are waiting, but leave the place to
+    // them: the downloads of a build can take long.
+    await getTileSemaphore()?.run(async () => {}, TilePriority.BRIDGES);
+    return build();
+  }));
   if (!data || !isCurrent()) return null;
   const mesh = createRoadMesh(data, material);
   mesh.position.set(center.x, 0, center.z);
