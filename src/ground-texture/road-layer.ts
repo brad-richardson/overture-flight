@@ -8,6 +8,7 @@ import { hasRaisedStreets } from '../road-detail.js';
 import {
   geoToWorld, getRendererType, getSceneOriginForWorker, refreshSunShadow,
 } from '../scene.js';
+import { getTileSemaphore, TilePriority } from '../semaphore.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -70,7 +71,8 @@ async function buildRoadMesh(
   tileX: number,
   tileY: number,
   tileZ: number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  isUrgent: boolean
 ): Promise<THREE.Mesh | null> {
   const bounds = tileToBounds(tileX, tileY, tileZ);
   const center = geoToWorld((bounds.west + bounds.east) / 2, (bounds.north + bounds.south) / 2, 0);
@@ -80,8 +82,7 @@ async function buildRoadMesh(
     collectGrids(tileX, tileY, tileZ, center),
     getRoadMaterial(getRendererType()),
   ]);
-  if (!isCurrent()) return null;
-  const data = await getFullPipelineWorkerPool().buildRoads({
+  const build = async (): Promise<RoadMeshData | null> => (isCurrent() ? getFullPipelineWorkerPool().buildRoads({
     tileX,
     tileY,
     tileZ,
@@ -90,7 +91,9 @@ async function buildRoadMesh(
     origin,
     grids,
     raiseAll: hasRaisedStreets(),
-  });
+  }) : null);
+  const semaphore = isUrgent ? null : getTileSemaphore();
+  const data = await (semaphore ? semaphore.run(build, TilePriority.BRIDGES) : build());
   if (!data || !isCurrent()) return null;
   const mesh = createRoadMesh(data, material);
   mesh.position.set(center.x, 0, center.z);
@@ -102,17 +105,19 @@ async function buildRoadMesh(
  * has no bridges painted on, so a failed build, such as after a lost connection,
  * is tried again a few times.
  * `isCurrent` tells whether the tile is still on screen when they are ready.
+ * Unless they are urgent, the ground and buildings nearby come first.
  */
 export async function addRoadsToTile(
   group: THREE.Group,
   tileX: number,
   tileY: number,
   tileZ: number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  isUrgent: boolean
 ): Promise<void> {
   for (let attempt = 0; isCurrent(); attempt++) {
     try {
-      const mesh = await buildRoadMesh(tileX, tileY, tileZ, isCurrent);
+      const mesh = await buildRoadMesh(tileX, tileY, tileZ, isCurrent, isUrgent);
       if (mesh) {
         group.add(mesh);
         refreshSunShadow();
