@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
 import { loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
-import { ELEVATION, WORKERS } from './constants.js';
+import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
 import {
   isUndergroundBuilding,
   isBuildingFeature,
 } from './building-materials.js';
-import { loadBuildingAtlas, getBuildingAtlas } from './building-atlas.js';
+import { getBuildingAtlas } from './building-atlas.js';
 import { registerBuildingColliders, unregisterBuildingColliders } from './collision.js';
 import { storeFeatures, removeStoredFeatures } from './feature-picker.js';
 import type { StoredFeature } from './feature-picker.js';
@@ -103,9 +103,6 @@ const vertexColorMaterial = new THREE.MeshStandardMaterial({
 });
 
 const buildingAtlasEnabled = import.meta.env.VITE_BUILDING_ATLAS !== 'false';
-if (buildingAtlasEnabled) {
-  void loadBuildingAtlas();
-}
 
 // Every building tile shares one material, so removing a tile must not dispose it.
 let texturedMaterial: THREE.MeshStandardMaterial | null = null;
@@ -126,8 +123,8 @@ function getBuildingMaterial(): THREE.MeshStandardMaterial {
 export function createBuildingMesh(buffers: BuildingGeometryBuffers): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(buffers.positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 3));
-  geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(buffers.normals, 4, true));
+  geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
   if (buffers.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
   return new THREE.Mesh(geometry, getBuildingMaterial());
@@ -274,7 +271,8 @@ async function createBuildingsForTileInner(
             lodLevel,
             DEFAULT_BUILDING_HEIGHT,
             getBuildingElevationConfig(),
-            ELEVATION.VERTICAL_EXAGGERATION
+            ELEVATION.VERTICAL_EXAGGERATION,
+            !IS_MOBILE
           );
 
           if (result.geometry) {

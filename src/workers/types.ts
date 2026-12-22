@@ -245,12 +245,16 @@ export interface CreateBuildingGeometryPayload {
   elevationConfig?: ElevationConfig;
   /** Vertical exaggeration factor for terrain */
   verticalExaggeration: number;
+  /** Rooftop units, shop fronts and pitched roofs on tiny houses. Off on phones. */
+  fullDetail?: boolean;
 }
 
 export interface BuildingGeometryBuffers {
   positions: Float32Array;
-  normals: Float32Array;
-  colors: Float32Array;
+  /** Four signed bytes per vertex; the last is padding. */
+  normals: Int8Array;
+  /** Four bytes per vertex: linear RGB, and an unused 255. */
+  colors: Uint8Array;
   indices: Uint32Array;
   uvs?: Float32Array;
 }
