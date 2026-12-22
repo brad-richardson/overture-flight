@@ -98,4 +98,12 @@ describe('ground material on WebGPU', () => {
     expect(materialDisposed).not.toHaveBeenCalled();
     expect(meshDisposed).toHaveBeenCalledOnce();
   });
+
+  it('leaves no plain material behind when a tile goes before it has heights', () => {
+    const quad = new TerrainQuad(BOUNDS, 1);
+    const disposed = vi.fn();
+    quad.getMaterial().addEventListener('dispose', disposed);
+    quad.dispose({ disposeColorTexture: false });
+    expect(disposed).toHaveBeenCalledOnce();
+  });
 });
