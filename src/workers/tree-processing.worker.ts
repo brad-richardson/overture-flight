@@ -25,6 +25,9 @@ import {
   type TileHint,
 } from './tree-hint-index.js';
 import { TreeBaseTileLoader, type TreeBaseFeatures } from './tree-base-tile.js';
+import { joinDownloadMeter } from '../download-meter.js';
+
+joinDownloadMeter(self);
 
 // ============================================================================
 // PMTILES INITIALIZATION

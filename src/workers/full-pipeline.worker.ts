@@ -24,6 +24,9 @@ import {
   ParsedSourceTileCache,
   type ParsedSourceKind,
 } from './parsed-source-tile.js';
+import { joinDownloadMeter } from '../download-meter.js';
+
+joinDownloadMeter(self);
 
 // `infrastructure` is decoded for pavement, piers and airports, but it also
 // carries high-volume features we never draw (power poles, fences, crossings,
