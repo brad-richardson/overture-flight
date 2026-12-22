@@ -9,7 +9,7 @@
 
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
-import Pbf from 'pbf';
+import { PbfReader } from 'pbf';
 import type {
   WorkerResponse,
   ProcessTreesResult,
@@ -229,7 +229,7 @@ function parseMVT(
   zoom: number,
   layerName: string | null = null
 ): ParsedFeature[] {
-  const tile = new VectorTile(new Pbf(data));
+  const tile = new VectorTile(new PbfReader(data));
   const features: ParsedFeature[] = [];
 
   const allLayerNames = Object.keys(tile.layers);

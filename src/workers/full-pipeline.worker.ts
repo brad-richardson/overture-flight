@@ -11,7 +11,7 @@
 
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
-import Pbf from 'pbf';
+import { PbfReader } from 'pbf';
 import type { WorkerResponse, TileBounds, ParsedFeature } from './types.js';
 import { renderTileTextureToCanvas } from './offscreen-renderer.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
@@ -222,7 +222,7 @@ function parseMVT(
   requestedLayerNames: readonly string[] | null,
   keepFeature?: FeaturePredicate
 ): ParsedFeature[] {
-  const tile = new VectorTile(new Pbf(data));
+  const tile = new VectorTile(new PbfReader(data));
   return parseVectorTileLayers(
     tile.layers,
     tileX,
