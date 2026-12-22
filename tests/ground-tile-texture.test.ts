@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { compressBytes, decompressBytes } from '../src/compress-bytes.js';
-import { createDetailPixels } from '../src/ground-texture/ground-shading.js';
+import { createDetailPixels } from '../src/ground-texture/ground-detail.js';
 import { createGroundTexture, getRoadField } from '../src/ground-texture/ground-tile-texture.js';
 import { applyTerrainShader, removeTerrainShader, setTerrainRoadField } from '../src/ground-texture/terrain-shader.js';
 
