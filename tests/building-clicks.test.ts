@@ -57,6 +57,13 @@ describe('clicking a building', () => {
     expect(click([-300, 25, 60], [300, 25, 60])).toBeNull();
   });
 
+  it('hits the far wall of a courtyard, the roof behind a low wall, and the underside', () => {
+    addBuilding('a', 0, 0, 30, 50, [square(10, 10, 10)]);
+    expect(click([12, 60, 15], [28, 20, 15])).toEqual([20, 40, 15]);
+    expect(click([-10, 60, 5], [20, 45, 5])).toEqual([10, 50, 5]);
+    expect(click([5, -100, 5], [5, 100, 5])).toEqual([5, 0, 5]);
+  });
+
   it('prefers whatever stands in front of the building', () => {
     addBuilding('a', 0, 0, 20, 50);
     const scene = new THREE.Scene();
