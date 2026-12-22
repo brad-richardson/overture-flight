@@ -70,7 +70,8 @@ class FakeWorker {
     void this.started.then(() => { if (!this.stopped) this.onmessage({ data: { type: 'READY', supported: canDraw } }); });
   }
 
-  postMessage({ id, payload }: { id: string; payload: { tileX: number } }): void {
+  postMessage({ type, id, payload }: { type: string; id: string; payload: { tileX: number } }): void {
+    if (type === 'SHARED_DOWNLOADS') return;
     asked.push(payload.tileX);
     void this.started.then(() => {
       if (this.stopped || !this.answers) return;
