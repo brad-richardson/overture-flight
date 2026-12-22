@@ -271,6 +271,7 @@ async function createExpandedGroundForTileInner(
       y: tileY,
       z: tileZ,
       key,
+      textureKey: key,
     });
     quadTransferredToActiveTile = true;
     if (hasUncachedWorkerTexture) {

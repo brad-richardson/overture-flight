@@ -11,13 +11,17 @@
 import { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import type { RenderedGround, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
+import type { RenderedGround, SceneOrigin, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
 import { renderTileTextureToCanvas } from './offscreen-renderer.js';
-import { isPaintedInfrastructure } from './ground-surfaces.js';
+import { isPaintedInfrastructure, selectPainted } from './ground-surfaces.js';
 import { buildRoadField } from './road-field.js';
 import { AIRPORT_LINE_CLASSES, collectRoadLines } from './road-style.js';
+import { buildRoads, withoutBridges } from './build-roads.js';
+import { getBorderTile, loadRoadTiles, type PlacedTile, type TileOffset } from './road-tiles.js';
+import type { RoadMeshData } from './road-mesh.js';
+import type { TerrainGrid } from './terrain-surface.js';
 import { compressBytes } from '../compress-bytes.js';
-import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
+import { getWrappedTileNeighbor, getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { parseVectorTileLayers, type FeaturePredicate } from './mvt-layer-parser.js';
 import {
   copyFeatureWithProperties,
@@ -41,6 +45,7 @@ const keepBaseFeature: FeaturePredicate = (layerName, properties) => {
   if (layerName === 'land') return properties.class !== 'tree' && properties.class !== 'shrub';
   if (layerName !== 'infrastructure') return true;
   return isPaintedInfrastructure(properties)
+    || properties.subtype === 'bridge' // Says where bridges are, and how high
     || (typeof properties.class === 'string' && AIRPORT_LINE_CLASSES.includes(properties.class));
 };
 const PARSED_SOURCE_TILE_CACHE_SIZE = 64;
@@ -88,6 +93,24 @@ interface FullPipelineRequest {
     includeTransportation: boolean;
     persistTexture: boolean;
     roadFieldSize: number;
+    /** Leave bridges off the ground, because they are built in 3D. */
+    omitBridges: boolean;
+  };
+}
+
+interface BuildRoadsRequest {
+  type: 'BUILD_ROADS';
+  id: string;
+  payload: {
+    tileX: number;
+    tileY: number;
+    tileZ: number;
+    basePMTilesUrl: string;
+    transportationPMTilesUrl: string;
+    origin: SceneOrigin;
+    /** Drawn ground of the tile and its neighbors, by their distance in tiles. */
+    grids: Array<{ dx: number; dy: number; grid: TerrainGrid }>;
+    raiseAll: boolean;
   };
 }
 
@@ -100,7 +123,7 @@ interface InitRequest {
   };
 }
 
-type WorkerRequest = FullPipelineRequest | InitRequest;
+type WorkerRequest = FullPipelineRequest | BuildRoadsRequest | InitRequest;
 
 /**
  * Initialize PMTiles sources (called once, lazy)
@@ -248,7 +271,8 @@ async function loadParsedSourceTile(
   sourceIdentity: string,
   tile: SourceTileCoordinates,
   selectedLayers: readonly string[] | null,
-  keepFeature?: FeaturePredicate
+  keepFeature?: FeaturePredicate,
+  onMissed?: () => void
 ): Promise<ParsedFeature[]> {
   // The cache key is (sourceKind, tile, selectedLayers); keepFeature is not part
   // of it, so a given sourceKind must always pass the same predicate. `base`
@@ -267,7 +291,8 @@ async function loadParsedSourceTile(
         `[FullPipelineWorker] Failed to load ${sourceKind} tile ${tile.z}/${tile.x}/${tile.y}:`,
         error
       );
-    }
+    },
+    onMissed
   );
 }
 
@@ -353,7 +378,7 @@ async function loadLowerZoomWater(
 }
 
 /**
- * Load base features for a tile (and optionally neighbors).
+ * Load base features for a tile and any neighbors asked for.
  * Lower zooms only stand in for a missing tile. They repeat the same features
  * with rougher outlines, which would spill over the detailed ones.
  */
@@ -361,7 +386,8 @@ async function loadBaseFeatures(
   tileX: number,
   tileY: number,
   tileZ: number,
-  includeNeighbors: boolean
+  neighbors: ReadonlyArray<{ x: number; y: number }>,
+  onMissed?: () => void
 ): Promise<ParsedFeature[]> {
   if (!basePMTiles || baseMaxZoom === null || !basePMTilesUrl) return [];
   const source = basePMTiles;
@@ -370,7 +396,7 @@ async function loadBaseFeatures(
 
   const detailTile = mapTileToSourceZoom(tileX, tileY, tileZ, sourceMaxZoom);
   const detail = loadParsedSourceTile(
-    source, 'base', sourceIdentity, detailTile, BASE_LAYER_NAMES, keepBaseFeature
+    source, 'base', sourceIdentity, detailTile, BASE_LAYER_NAMES, keepBaseFeature, onMissed
   );
   // Start all fetches in parallel
   const promises: Promise<ParsedFeature[]>[] = [];
@@ -388,28 +414,17 @@ async function loadBaseFeatures(
         sourceIdentity,
         tile,
         BASE_LAYER_NAMES,
-        keepBaseFeature
+        keepBaseFeature,
+        onMissed
       )
     );
   };
 
-  // Load neighbor tiles if requested
-  if (includeNeighbors) {
-    for (const { x, y, dx, dy } of getWrappedTileNeighborhood(
-      tileX,
-      tileY,
-      tileZ,
-      1
-    )) {
-      if (dx === 0 && dy === 0) continue;
+  // Several neighbors can map to the same parent source tile.
+  // scheduleBaseTile deduplicates those requests before fetching.
+  for (const { x, y } of neighbors) scheduleBaseTile(mapTileToSourceZoom(x, y, tileZ, sourceMaxZoom));
 
-      // Several requested neighbors can map to the same parent source tile.
-      // scheduleBaseTile deduplicates those requests before fetching.
-      scheduleBaseTile(mapTileToSourceZoom(x, y, tileZ, sourceMaxZoom));
-    }
-  }
-
-  const [center, ...neighbors] = await Promise.all([detail, ...promises]);
+  const [center, ...others] = await Promise.all([detail, ...promises]);
   if (center.length === 0) {
     const coarse = await loadParsedSourceTile(
       source,
@@ -419,11 +434,11 @@ async function loadBaseFeatures(
       BASE_LAYER_NAMES,
       keepBaseFeature
     );
-    neighbors.unshift(await loadLowerZoomWater(tileX, tileY, tileZ), coarse);
+    others.unshift(await loadLowerZoomWater(tileX, tileY, tileZ), coarse);
   }
 
   // One merged list. Avoid push(...tile): a dense tile can overflow the stack.
-  return neighbors.length === 0 ? center : center.concat(...neighbors);
+  return others.length === 0 ? center : center.concat(...others);
 }
 
 /**
@@ -432,7 +447,8 @@ async function loadBaseFeatures(
 async function loadTransportationFeatures(
   tileX: number,
   tileY: number,
-  tileZ: number
+  tileZ: number,
+  onMissed?: () => void
 ): Promise<ParsedFeature[]> {
   if (
     !transportationPMTiles ||
@@ -452,7 +468,9 @@ async function loadTransportationFeatures(
     'transportation',
     transportationPMTilesUrl,
     sourceTile,
-    TRANSPORTATION_LAYER_NAMES
+    TRANSPORTATION_LAYER_NAMES,
+    undefined,
+    onMissed
   );
 }
 
@@ -469,7 +487,8 @@ async function renderFullPipeline(
   includeNeighbors: boolean,
   includeTransportation: boolean,
   persistTexture: boolean,
-  roadFieldSize: number
+  roadFieldSize: number,
+  omitBridges: boolean
 ): Promise<RenderedGround> {
   // Initialize PMTiles if needed
   await initializePMTiles(basePMTilesUrl, transportationPMTilesUrl);
@@ -478,20 +497,32 @@ async function renderFullPipeline(
   const bounds = tileToBounds(tileX, tileY, tileZ);
 
   // Fetch and parse features in parallel
+  let isComplete = true;
+  const onMissed = (): void => { isComplete = false; };
+  const neighbors = includeNeighbors ? getWrappedTileNeighborhood(tileX, tileY, tileZ, 1) : [];
   const [baseFeatures, transportFeatures] = await Promise.all([
-    loadBaseFeatures(tileX, tileY, tileZ, includeNeighbors),
-    includeTransportation ? loadTransportationFeatures(tileX, tileY, tileZ) : Promise.resolve([]),
+    loadBaseFeatures(tileX, tileY, tileZ, neighbors, onMissed),
+    includeTransportation ? loadTransportationFeatures(tileX, tileY, tileZ, onMissed) : Promise.resolve([]),
   ]);
 
   // Create OffscreenCanvas and render
   const canvas = new OffscreenCanvas(textureSize, textureSize);
-  const roadLines = collectRoadLines(baseFeatures, transportFeatures);
-  renderTileTextureToCanvas(canvas, baseFeatures, bounds, roadFieldSize > 0 ? [] : roadLines);
+  let segments = transportFeatures;
+  if (omitBridges) {
+    const home = { dx: 0, dy: 0, bounds, features: transportFeatures };
+    const [, ...around] = await loadRoadTiles<PlacedTile>(home, false, offset =>
+      loadRoadTile(tileX, tileY, tileZ, offset, onMissed));
+    segments = withoutBridges(transportFeatures, baseFeatures, bounds, around);
+  }
+  const roadLines = collectRoadLines(baseFeatures, segments);
+  renderTileTextureToCanvas(
+    canvas, selectPainted(baseFeatures, omitBridges), bounds, roadFieldSize > 0 ? [] : roadLines);
   const roads = roadFieldSize > 0 ? buildRoadField(roadLines, bounds, roadFieldSize) : undefined;
 
   let blob: Blob | undefined;
   let roadsBlob: Blob | undefined;
-  if (persistTexture) {
+  // A picture with something missing must not outlive this visit.
+  if (persistTexture && isComplete) {
     try {
       [blob, roadsBlob] = await Promise.all([
         canvas.convertToBlob({ type: 'image/png' }),
@@ -503,6 +534,47 @@ async function renderFullPipeline(
     }
   }
   return { bitmap: canvas.transferToImageBitmap(), roads, blob, roadsBlob };
+}
+
+/** Roads of the tile this far from the given one. */
+async function loadRoadTile(
+  tileX: number,
+  tileY: number,
+  tileZ: number,
+  { dx, dy }: TileOffset,
+  onMissed: () => void
+): Promise<PlacedTile> {
+  const tile = getWrappedTileNeighbor(tileX, tileY, tileZ, dx, dy);
+  return {
+    dx,
+    dy,
+    bounds: tileToBounds(tile?.x ?? tileX, tileY + dy, tileZ),
+    features: tile ? await loadTransportationFeatures(tile.x, tile.y, tileZ, onMissed) : [], // Beyond the poles
+  };
+}
+
+/** Build the raised roads and bridges of a tile. Returns null if it has none. */
+async function buildTileRoads(payload: BuildRoadsRequest['payload']): Promise<RoadMeshData | null> {
+  const { tileX, tileY, tileZ, origin, grids, raiseAll } = payload;
+  await initializePMTiles(payload.basePMTilesUrl, payload.transportationPMTilesUrl);
+
+  let missed = 0;
+  const onMissed = (): void => { missed++; };
+  const load = (offset: TileOffset): Promise<PlacedTile> =>
+    loadRoadTile(tileX, tileY, tileZ, offset, onMissed);
+  const loaded = await loadRoadTiles(await load({ dx: 0, dy: 0 }), true, load);
+  const base = await loadBaseFeatures(tileX, tileY, tileZ, loaded.slice(1).flatMap(({ dx, dy }) =>
+    getWrappedTileNeighbor(tileX, tileY, tileZ, dx, dy) ?? []), onMissed);
+  // Half a bridge, or one at the wrong height, is worse than one that comes later.
+  if (missed > 0) throw new Error(`${missed} map tiles failed to load`);
+
+  const [home] = loaded;
+  const tiles = grids.map(({ dx, dy, grid }) => ({
+    ...(loaded.find(tile => tile.dx === dx && tile.dy === dy)
+      ?? getBorderTile(home, { dx, dy }, tileToBounds(tileX + dx, tileY + dy, tileZ))),
+    grid,
+  })).sort((a, b) => Math.abs(a.dx) + Math.abs(a.dy) - Math.abs(b.dx) - Math.abs(b.dy));
+  return buildRoads({ origin, tiles, baseFeatures: base, raiseAll });
 }
 
 /**
@@ -548,6 +620,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           includeTransportation,
           persistTexture,
           roadFieldSize,
+          omitBridges,
         } = request.payload;
 
         const result = await renderFullPipeline(
@@ -560,7 +633,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           includeNeighbors,
           includeTransportation,
           persistTexture,
-          roadFieldSize
+          roadFieldSize,
+          omitBridges
         );
 
         const response: WorkerResponse = {
@@ -570,6 +644,18 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         };
         self.postMessage(response, {
           transfer: result.roads ? [result.bitmap, result.roads.buffer] : [result.bitmap],
+        });
+        break;
+      }
+
+      case 'BUILD_ROADS': {
+        const result = await buildTileRoads(request.payload);
+        const response: WorkerResponse = { type: 'BUILD_ROADS_RESULT', id: request.id, result };
+        self.postMessage(response, {
+          transfer: result
+            ? [result.positions.buffer, result.normals.buffer, result.lanes.buffer, result.marks.buffer,
+              result.indices.buffer]
+            : [],
         });
         break;
       }

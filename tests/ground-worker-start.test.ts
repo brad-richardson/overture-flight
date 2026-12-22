@@ -26,6 +26,7 @@ vi.mock('../src/ground-texture/terrain-quad.js', () => ({
 vi.mock('../src/ground-texture/tile-elevation.js', () => ({ applyTileElevation: async () => {} }));
 vi.mock('../src/ground-texture/ground-tile-texture.js', () => ({ createGroundTexture: () => new THREE.Texture() }));
 vi.mock('../src/overture-sources.js', () => ({ getOvertureSources: () => ({ base: 'base', transportation: 'transportation' }) }));
+vi.mock('../src/ground-texture/road-layer.js', () => ({ addRoadsToTile: async () => {}, removeRoadsFromTile: () => {} }));
 vi.mock('../src/feature-picker.js', () => ({
   registerTileForLazyPicking: (_x: number, _y: number, _z: number, key: string) => mocks.clickable.add(key),
   unregisterTileForLazyPicking: (key: string) => mocks.clickable.delete(key),

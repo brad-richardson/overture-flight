@@ -3,6 +3,7 @@ import { FACADES, facadeU, facadeV, wallBays, wallFloors } from '../src/facade-l
 import {
   estimateHeight,
   getBuildingStyle,
+  isBridgeMasonry,
   isLikelyPitched,
   parseHexColor,
   regionAt,
@@ -112,5 +113,15 @@ describe('facade layout', () => {
       expect(facadeV(style, 0)).toBeGreaterThan(style.row / 64);
       expect(facadeV(style, 99)).toBeLessThan((style.row + style.floors) / 64);
     }
+  });
+});
+
+describe('isBridgeMasonry', () => {
+  it('leaves out what stands under a bridge, but keeps its towers', () => {
+    expect(isBridgeMasonry({ class: 'bridge_structure', height: 25 })).toBe(true);
+    expect(isBridgeMasonry({ class: 'bridge_structure' })).toBe(true);
+    expect(isBridgeMasonry({ class: 'bridge_structure', height: 82.9 })).toBe(false);
+    expect(isBridgeMasonry({ class: 'bridge_structure', has_parts: true })).toBe(false);
+    expect(isBridgeMasonry({ class: 'office', height: 25 })).toBe(false);
   });
 });

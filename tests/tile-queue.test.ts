@@ -57,6 +57,21 @@ describe('tile queue', () => {
     expect(started.at(-1)).toBe('near');
   });
 
+  it('starts bridges after near ground, painted tiles too, and lets nothing wait for them', async () => {
+    const { started, add, end } = setUp();
+    for (const name of ['a', 'b', 'c', 'd']) void add('ground', name);
+    for (const name of ['bridge 1', 'bridge 2', 'bridge 3']) void add('bridges', name);
+    await settle();
+    await end('a', 'b', 'c');
+    expect(started).toEqual(['a', 'b', 'c', 'd']);
+    await end('d');
+    expect(started.slice(4)).toEqual(['bridge 1', 'bridge 2']);
+    // Neither gets an answer
+    for (const kind of ['ground', 'buildings'] as const) void add(kind, kind);
+    await settle();
+    expect(started.slice(6)).toEqual(['ground', 'buildings']);
+  });
+
   it.each(['ground', 'buildings'] as const)('takes the place of %s that get no answer after a while', async kind => {
     vi.useFakeTimers();
     const { queue, started, add, end } = setUp();

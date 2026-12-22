@@ -1,6 +1,6 @@
 import { EXPANDED_TERRAIN, TILE_CONCURRENCY } from './constants.js';
 
-export type TileWork = 'ground' | 'buildings' | 'farGround';
+export type TileWork = 'ground' | 'buildings' | 'farGround' | 'bridges';
 
 interface Rule {
   /** How many are worked on at a time. */
@@ -16,6 +16,7 @@ interface Rule {
 const RULES: Record<TileWork, Rule> = {
   ground: { limit: 3 },
   buildings: { limit: TILE_CONCURRENCY.ENABLED ? TILE_CONCURRENCY.MAX_CONCURRENT : Infinity },
+  bridges: { limit: 2, after: ['ground', 'buildings'] },
   farGround: { limit: EXPANDED_TERRAIN.MAX_CONCURRENT, after: ['ground', 'buildings'] },
 };
 

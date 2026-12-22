@@ -1,21 +1,17 @@
 import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
-import { loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
+import { loadBuildingTileSource, tileToWorldBounds } from './tile-manager.js';
 import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
-import {
-  isUndergroundBuilding,
-  isBuildingFeature,
-} from './building-materials.js';
+import { has3dBridges } from './road-detail.js';
 import { getBuildingAtlas } from './building-atlas.js';
 import { registerBuildingColliders, unregisterBuildingColliders } from './collision.js';
-import { storeFeatures, removeStoredFeatures } from './feature-picker.js';
-import type { StoredFeature } from './feature-picker.js';
+import { registerBuildingsForPicking, unregisterTileForLazyPicking } from './feature-picker.js';
+import { freeVertexArraysOnceDrawn } from './free-vertex-arrays.js';
 import { tileQueue } from './tile-queue.js';
 import { clearPendingUpdatesForTile } from './elevation-sync.js';
-import { getBuildingGeometryWorkerPool, getMVTWorkerPool } from './workers/index.js';
+import { getBuildingGeometryWorkerPool } from './workers/index.js';
 import { showNoBuildingsNotice } from './ui.js';
 import type {
-  BuildingFeatureInput,
   BuildingGeometryBuffers,
   ElevationConfig,
   SceneOrigin,
@@ -128,7 +124,14 @@ export function createBuildingMesh(buffers: BuildingGeometryBuffers): THREE.Mesh
   geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
   if (buffers.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
-  return new THREE.Mesh(geometry, getBuildingMaterial());
+  const { min, max, center, radius } = buffers.bounds;
+  geometry.boundingBox = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...center), radius);
+  const mesh = new THREE.Mesh(geometry, getBuildingMaterial());
+  // Clicks find buildings by their collision outlines instead
+  mesh.raycast = () => {};
+  freeVertexArraysOnceDrawn(mesh);
+  return mesh;
 }
 
 /** Elevation settings for worker-side terrain lookups (the HTTP cache should hit). */
@@ -169,8 +172,6 @@ export async function createBuildingsForTile(
   loadingBuildingTiles.set(tileKey, loadEpoch);
 
   // Starting the workers can take long. Wait before queueing, because far ground waits for the queue.
-  // Without the ones that read map tiles, the page reads them itself.
-  if (WORKERS.MVT_ENABLED) await getMVTWorkerPool().initialize();
   if (WORKERS.BUILDING_GEOMETRY_ENABLED && !await getBuildingGeometryWorkerPool().isWorkerSupported()) {
     // Also false after a teleport stopped the workers, but then this tile isn't wanted any more.
     if (isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) showNoBuildingsNotice();
@@ -182,10 +183,7 @@ export async function createBuildingsForTile(
     return await tileQueue.run('buildings', () =>
       createBuildingsForTileInner(tileX, tileY, tileZ, viewer, tileKey, loadEpoch, loadOrigin));
   } catch (error) {
-    // A stale request must not delete state owned by a newer same-key request.
-    if (finishBuildingLoad(tileKey, loadEpoch)) {
-      removeStoredFeatures(tileKey);
-    }
+    finishBuildingLoad(tileKey, loadEpoch);
     throw error;
   }
 }
@@ -208,28 +206,12 @@ async function createBuildingsForTileInner(
     return null;
   }
 
-  const features = await loadBuildingTile(tileX, tileY, tileZ);
-  if (!isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin) || features.length === 0) {
+  const source = await loadBuildingTileSource(tileX, tileY, tileZ);
+  if (!source || !isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
     finishBuildingLoad(tileKey, loadEpoch);
     return null;
   }
 
-  // Prepare click-picking features, but publish them only after the async
-  // geometry result passes the epoch/origin guard.
-  const storedFeatures: StoredFeature[] = features
-    .filter(f => {
-      // Only process polygon/multipolygon types using type guard
-      if (!isBuildingFeature(f)) return false;
-      // Skip underground buildings
-      return !isUndergroundBuilding(f);
-    })
-    .map(f => ({
-      type: f.type as 'Polygon' | 'MultiPolygon',
-      coordinates: f.coordinates as number[][][] | number[][][][],
-      properties: (f.properties || {}) as Record<string, unknown>,
-      layer: f.layer || 'building',
-      tileKey
-    }));
   // Calculate LOD level based on distance from player
   const tileDistance = getTileDistance(tileX, tileY, tileZ, viewer);
   const lodLevel = getLODLevel(tileDistance);
@@ -249,57 +231,41 @@ async function createBuildingsForTileInner(
       const isSupported = await workerPool.isWorkerSupported();
 
       if (isSupported && isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
-        // Convert features to worker format
-        const workerFeatures: BuildingFeatureInput[] = [];
+        const result = await workerPool.createBuildingGeometry({
+          source,
+          omitBridgeMasonry: has3dBridges(),
+          origin: loadOrigin,
+          tileX,
+          tileY,
+          tileZ,
+          lodLevel,
+          defaultHeight: DEFAULT_BUILDING_HEIGHT,
+          elevationConfig: getBuildingElevationConfig(),
+          verticalExaggeration: ELEVATION.VERTICAL_EXAGGERATION,
+          fullDetail: !IS_MOBILE,
+        });
 
-        for (const f of features) {
-          if (!isBuildingFeature(f)) continue;
-          if (isUndergroundBuilding(f)) continue;
+        if (result.geometry) {
+          const mesh = createBuildingMesh(result.geometry);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.name = 'buildings-worker';
+          group.add(mesh);
 
-          workerFeatures.push({
-            type: f.type as 'Polygon' | 'MultiPolygon',
-            coordinates: f.coordinates as number[][][] | number[][][][],
-            layer: f.layer,
-            properties: f.properties as BuildingFeatureInput['properties'],
-          });
-        }
-
-        if (workerFeatures.length > 0) {
-          const result = await workerPool.createBuildingGeometry(
-            workerFeatures,
-            loadOrigin,
-            tileX,
-            tileY,
-            tileZ,
-            lodLevel,
-            DEFAULT_BUILDING_HEIGHT,
-            getBuildingElevationConfig(),
-            ELEVATION.VERTICAL_EXAGGERATION,
-            !IS_MOBILE
-          );
-
-          if (result.geometry) {
-            const mesh = createBuildingMesh(result.geometry);
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            mesh.name = 'buildings-worker';
-            group.add(mesh);
-
-            // Guard the post-worker await boundary before mutating the scene,
-            // picking registry, or collision index.
-            if (!isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
-              disposeBuildingGroupResources(group);
-              finishBuildingLoad(tileKey, loadEpoch);
-              return null;
-            }
-
-            storeFeatures(tileKey, storedFeatures);
-            scene.add(group);
-            registerBuildingColliders(tileKey, result.colliders);
-            refreshSunShadow();
+          // Guard the post-worker await boundary before mutating the scene,
+          // picking registry, or collision index.
+          if (!isBuildingLoadCurrent(tileKey, loadEpoch, loadOrigin)) {
+            disposeBuildingGroupResources(group);
             finishBuildingLoad(tileKey, loadEpoch);
-            return group;
+            return null;
           }
+
+          registerBuildingsForPicking(tileX, tileY, tileZ, tileKey, source);
+          scene.add(group);
+          registerBuildingColliders(tileKey, result.colliders);
+          refreshSunShadow();
+          finishBuildingLoad(tileKey, loadEpoch);
+          return group;
         }
       }
     } catch (error) {
@@ -334,10 +300,10 @@ function disposeBuildingGroupResources(group: THREE.Group): void {
 export function removeBuildingsGroup(group: THREE.Group): void {
   if (!group) return;
 
-  // Remove stored features and pending elevation updates for this tile
+  // Remove click details and pending elevation updates for this tile
   if (group.name) {
     const tileKey = group.name; // e.g., "buildings-14/8372/5739"
-    removeStoredFeatures(tileKey);
+    unregisterTileForLazyPicking(tileKey);
     clearPendingUpdatesForTile(tileKey);
     unregisterBuildingColliders(tileKey);
   }

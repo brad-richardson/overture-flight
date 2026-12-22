@@ -10,6 +10,7 @@ import type {
 import { generateSeed, getBuildingCategory, seededRandom } from '../building-colors.js';
 import { estimateHeight, getBuildingStyle, regionAt, type BuildingStyle } from '../building-style.js';
 import { createBuildingGeometryWriter, type BuildingExtrusion } from './building-extruder.js';
+import { getColliderTransferables, packColliders } from '../building-colliders.js';
 import { fitFootprintBox, signedArea, type Point } from '../roof-shapes.js';
 import {
   clampMercatorLatitude,
@@ -344,7 +345,7 @@ function projectPolygon(
 }
 
 export async function buildBuildingGeometry(payload: CreateBuildingGeometryPayload): Promise<CreateBuildingGeometryResult> {
-  const { features, origin, lodLevel, defaultHeight, elevationConfig, verticalExaggeration, fullDetail } = payload;
+  const { features, origin, lodLevel, defaultHeight, elevationConfig, verticalExaggeration, fullDetail, skipColliders } = payload;
   if (elevationConfig) await prefetchElevationTiles(features, elevationConfig);
   const writer = createBuildingGeometryWriter();
   const colliders: BuildingColliderBounds[] = [];
@@ -464,10 +465,14 @@ export async function buildBuildingGeometry(payload: CreateBuildingGeometryPaylo
 
   const geometry: BuildingGeometryBuffers | null = writer.finish();
   if (!geometry) {
-    return { geometry: null, colliders: [], stats: { buildingsProcessed: 0, buildingsSkipped, totalVertices: 0, totalTriangles: 0 } };
+    return { geometry: null, colliders: null, stats: { buildingsProcessed: 0, buildingsSkipped, totalVertices: 0, totalTriangles: 0 } };
   }
 
-  return { geometry, colliders, stats: { buildingsProcessed, buildingsSkipped, totalVertices: geometry.positions.length / 3, totalTriangles: geometry.indices.length / 3 } };
+  return {
+    geometry,
+    colliders: skipColliders ? null : packColliders(colliders),
+    stats: { buildingsProcessed, buildingsSkipped, totalVertices: geometry.positions.length / 3, totalTriangles: geometry.indices.length / 3 },
+  };
 }
 
 export function getBuildingTransferables(result: CreateBuildingGeometryResult): ArrayBuffer[] {
@@ -479,5 +484,6 @@ export function getBuildingTransferables(result: CreateBuildingGeometryResult): 
     result.geometry.indices.buffer as ArrayBuffer,
   ];
   if (result.geometry.uvs) buffers.push(result.geometry.uvs.buffer as ArrayBuffer);
+  if (result.colliders) buffers.push(...getColliderTransferables(result.colliders));
   return buffers;
 }

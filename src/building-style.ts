@@ -398,3 +398,16 @@ export function getBuildingStyle(
     reversed: rolls.lean < 0.5,
   };
 }
+
+/** Towers of big bridges are taller than this, their ramps and approaches are not. */
+const BRIDGE_TOWER_HEIGHT = 40;
+
+/**
+ * Masonry that carries a bridge or its approach. The 3D bridges bring their own,
+ * and this would stick out through the road.
+ */
+export function isBridgeMasonry(properties: Record<string, unknown>): boolean {
+  return properties.class === 'bridge_structure'
+    && properties.has_parts !== true
+    && !(typeof properties.height === 'number' && properties.height >= BRIDGE_TOWER_HEIGHT);
+}

@@ -8,7 +8,7 @@ import type {
   WorkerResponse,
   RenderedGround,
   CreateBaseGeometryPayload,
-  CreateBuildingGeometryPayload,
+  BuildBuildingTilePayload,
   ParseMVTPayload,
   DecodeElevationPayload,
   ProcessTreesPayload,
@@ -18,7 +18,6 @@ import type {
   BaseGeometryResult,
   ParseMVTResult,
   DecodeElevationResult,
-  BuildingFeatureInput,
   CreateBuildingGeometryResult,
   ProcessTreesResult,
   LandcoverTreeConfig,
@@ -28,6 +27,8 @@ import { WorkerBrokenError } from '../retry-pauses.js';
 import { tileQueue } from '../tile-queue.js';
 import { awakeTimeout } from './awake-timeout.js';
 import { getWorkerPoolSize } from './budget.js';
+import type { RoadMeshData } from './road-mesh.js';
+import type { TerrainGrid } from './terrain-surface.js';
 
 // Re-export types for convenience
 export type { TileBounds, ParsedFeature, SceneOrigin, BaseGeometryResult, GeometryBufferGroup, LineGeometryBufferGroup, ParseMVTResult, CompactFeature, BuildingFeatureInput, CreateBuildingGeometryResult, BuildingGeometryBuffers, BuildingColliderBounds, ProcessTreesResult, TreeData, LandcoverTreeConfig, ElevationConfig } from './types.js';
@@ -1443,46 +1444,20 @@ export class BuildingGeometryWorkerPool {
   }
 
   /**
-   * Create building geometry using a worker
+   * Read a downloaded tile and create its building geometry in a worker
    */
-  async createBuildingGeometry(
-    features: BuildingFeatureInput[],
-    origin: SceneOrigin,
-    tileX: number,
-    tileY: number,
-    tileZ: number,
-    lodLevel: number,
-    defaultHeight: number,
-    elevationConfig: ElevationConfig | undefined,
-    verticalExaggeration: number,
-    fullDetail: boolean = false
-  ): Promise<CreateBuildingGeometryResult> {
+  async createBuildingGeometry(payload: BuildBuildingTilePayload): Promise<CreateBuildingGeometryResult> {
     await this.initialize();
 
     if (!this.isSupported) {
       throw new Error('Building geometry worker pool not supported');
     }
 
-    const payload: CreateBuildingGeometryPayload = {
-      features,
-      origin,
-      tileX,
-      tileY,
-      tileZ,
-      lodLevel,
-      defaultHeight,
-      elevationConfig,
-      verticalExaggeration,
-      fullDetail,
-    };
-
-    const request: WorkerRequest = {
+    return this.sendRequest<CreateBuildingGeometryResult>({
       type: 'CREATE_BUILDING_GEOMETRY',
       id: crypto.randomUUID(),
       payload,
-    };
-
-    return this.sendRequest<CreateBuildingGeometryResult>(request);
+    });
   }
 
   /**
@@ -1681,6 +1656,8 @@ export class FullPipelineWorkerPool {
       task.resolve(typedResponse.result);
     } else if (typedResponse.type === 'CAPABILITY_CHECK_RESULT') {
       task.resolve(typedResponse.supported);
+    } else if (typedResponse.type === 'BUILD_ROADS_RESULT') {
+      task.resolve(typedResponse.result);
     }
   }
 
@@ -1824,7 +1801,8 @@ export class FullPipelineWorkerPool {
     includeNeighbors: boolean = true,
     includeTransportation: boolean = true,
     persistTexture: boolean = false,
-    roadFieldSize: number = 0
+    roadFieldSize: number = 0,
+    omitBridges: boolean = false
   ): Promise<FullPipelineResult> {
     await this.initialize();
 
@@ -1851,10 +1829,27 @@ export class FullPipelineWorkerPool {
         includeTransportation,
         persistTexture,
         roadFieldSize,
+        omitBridges,
       },
     };
 
     return this.sendRequest<FullPipelineResult>(request);
+  }
+
+  /** Build the raised roads and bridges of a tile. Resolves to null if it has none. */
+  async buildRoads(payload: {
+    tileX: number;
+    tileY: number;
+    tileZ: number;
+    basePMTilesUrl: string;
+    transportationPMTilesUrl: string;
+    origin: SceneOrigin;
+    grids: Array<{ dx: number; dy: number; grid: TerrainGrid }>;
+    raiseAll: boolean;
+  }): Promise<RoadMeshData | null> {
+    await this.initialize();
+    if (!this.isSupported) return null;
+    return this.sendRequest<RoadMeshData | null>({ type: 'BUILD_ROADS', id: crypto.randomUUID(), payload });
   }
 
   /**
