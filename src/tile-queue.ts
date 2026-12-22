@@ -32,6 +32,8 @@ interface Item {
 export class TileQueue {
   private waiting: Item[] = [];
   private readonly running = new Set<Item>();
+  /** Kinds that got no answer in time. Nothing waits for them until one of their tiles is done again. */
+  private readonly silent = new Set<TileWork>();
 
   async run<T>(kind: TileWork, work: () => Promise<T>): Promise<T> {
     const item: Item = { kind, start: () => {} };
@@ -40,11 +42,15 @@ export class TileQueue {
       this.waiting.push(item);
       this.startNext();
     });
-    const limit = setTimeout(() => this.leave(item), PLACE_LIMIT_MS);
+    const limit = setTimeout(() => {
+      this.silent.add(kind);
+      this.leave(item);
+    }, PLACE_LIMIT_MS);
     try {
       return await work();
     } finally {
       clearTimeout(limit);
+      this.silent.delete(kind);
       this.leave(item);
     }
   }
@@ -67,7 +73,7 @@ export class TileQueue {
     for (const item of [...this.waiting]) {
       const { limit, after = [] } = RULES[item.kind];
       if (this.countRunning(item.kind) >= limit) continue;
-      if (after.some(kind => this.countRunning(kind) > 0)) continue;
+      if (after.some(kind => this.countRunning(kind) > 0 && !this.silent.has(kind))) continue;
       this.waiting.splice(this.waiting.indexOf(item), 1);
       this.running.add(item);
       item.start();

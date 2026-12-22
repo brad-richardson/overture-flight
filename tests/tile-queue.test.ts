@@ -89,6 +89,25 @@ describe('tile queue', () => {
     expect(queue.countRunning(kind)).toBe(1);
   });
 
+  it('stops waiting for buildings while none of them gets an answer', async () => {
+    vi.useFakeTimers();
+    const { started, add, end } = setUp();
+    for (let i = 0; i < 9; i++) void add('buildings', `buildings ${i}`);
+    void add('farGround', 'far 1');
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(started).toContain('far 1');
+    for (const name of ['far 2', 'far 3']) void add('farGround', name);
+    vi.useRealTimers();
+    await end('far 1');
+    expect(started.slice(-2)).toEqual(['far 2', 'far 3']);
+
+    // Now one does, so they come first again.
+    await end(started.filter(name => name.startsWith('buildings')).at(-1)!, 'far 2', 'far 3');
+    void add('farGround', 'far 4');
+    await settle();
+    expect(started).not.toContain('far 4');
+  });
+
   it('frees every place at a teleport, only once', async () => {
     const { queue, started, add, end } = setUp();
     for (const name of ['old 1', 'old 2', 'old 3']) void add('ground', name);
