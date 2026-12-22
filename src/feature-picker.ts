@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { findBuildingInSight } from './collision.js';
 import { getScene, getCamera, getRenderer, worldToGeo } from './scene.js';
 import { loadBaseTile, loadTransportationTile, lngLatToTile, getTileZoom } from './tile-manager.js';
 import { getWrappedTileNeighborhood } from './tile-coordinates.js';
@@ -12,7 +13,8 @@ import { getWrappedTileNeighborhood } from './tile-coordinates.js';
  *
  * 1. Register tile coordinates when loading tiles (lazy - no feature fetch)
  * 2. When feature picking is enabled, load features for registered tiles
- * 3. Raycast to find 3D world click position
+ * 3. Raycast to find 3D world click position. Buildings are found by their
+ *    collision outlines, because their meshes keep no shape in JavaScript
  * 4. Convert to geographic coordinates
  * 5. Find features whose geometry contains/intersects that point
  */
@@ -477,6 +479,16 @@ export function findFeaturesAtLocation(
   return results;
 }
 
+/** The nearest thing along the ray: a building, or anything else in the scene. */
+export function findClickedPoint(ray: THREE.Raycaster, scene: THREE.Scene, far: number): THREE.Vector3 | null {
+  const { origin, direction } = ray.ray;
+  const other = ray.intersectObjects(scene.children, true)[0]?.point ?? null;
+  const hit = findBuildingInSight(origin, origin.clone().addScaledVector(direction, far));
+  if (!hit) return other;
+  const building = new THREE.Vector3(hit.x, hit.y, hit.z);
+  return other && other.distanceTo(origin) < building.distanceTo(origin) ? other : building;
+}
+
 /**
  * Handle mouse/touch start
  */
@@ -540,14 +552,9 @@ function handlePointerUp(event: MouseEvent | TouchEvent): void {
   // Cast ray
   raycaster.setFromCamera(mouse, camera);
 
-  // Intersect with all objects in the scene
-  const intersects = raycaster.intersectObjects(scene.children, true);
+  const worldPos = findClickedPoint(raycaster, scene, camera.far);
 
-  if (intersects.length > 0) {
-    // Get the closest intersection point
-    const intersection = intersects[0];
-    const worldPos = intersection.point;
-
+  if (worldPos) {
     // Convert world position to geographic coordinates
     const geo = worldToGeo(worldPos.x, worldPos.y, worldPos.z);
 

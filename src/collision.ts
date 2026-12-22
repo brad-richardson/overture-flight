@@ -260,6 +260,48 @@ export function segmentIntersectsBuilding(
   );
 }
 
+/**
+ * How far along the segment it first meets a building's walls, roof or underside,
+ * from 0 at the start to 1 at the end. Null when it misses.
+ */
+function findBuildingEntry(
+  start: CollisionPoint,
+  end: CollisionPoint,
+  collider: BuildingColliderBounds
+): number | null {
+  if (!segmentIntersectsAABB(start, end, collider)) return null;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dz = end.z - start.z;
+  let nearest = Infinity;
+
+  if (Math.abs(dy) > SEGMENT_EPSILON) {
+    const t = ((dy < 0 ? collider.maxY : collider.minY) - start.y) / dy;
+    if (t >= 0 && t <= 1
+      && pointInBuildingFootprint({ x: start.x + dx * t, z: start.z + dz * t }, collider)) {
+      nearest = t;
+    }
+  }
+
+  for (const ring of [collider.outerRing, ...collider.holes]) {
+    const vertexCount = Math.floor(ring.length / 2);
+    for (let i = 0, j = vertexCount - 1; i < vertexCount; j = i++) {
+      const wallX = ring[i * 2] - ring[j * 2];
+      const wallZ = ring[i * 2 + 1] - ring[j * 2 + 1];
+      const cross = dx * wallZ - dz * wallX;
+      if (Math.abs(cross) < SEGMENT_EPSILON) continue;
+      const toWallX = ring[j * 2] - start.x;
+      const toWallZ = ring[j * 2 + 1] - start.z;
+      const t = (toWallX * wallZ - toWallZ * wallX) / cross;
+      const alongWall = (toWallX * dz - toWallZ * dx) / cross;
+      if (t < 0 || t >= nearest || alongWall < 0 || alongWall > 1) continue;
+      const y = start.y + dy * t;
+      if (y >= collider.minY && y <= collider.maxY) nearest = t;
+    }
+  }
+  return nearest <= 1 ? nearest : null;
+}
+
 /** Lifecycle-aware spatial hash of loaded building bounds. */
 class BuildingSpatialIndex {
   private readonly cells = new Map<string, Set<number>>();
@@ -352,6 +394,16 @@ class BuildingSpatialIndex {
     return null;
   }
 
+  /** Checks every building, which is fine for a click but not for every frame. */
+  findNearestEntry(start: CollisionPoint, end: CollisionPoint): number | null {
+    let nearest: number | null = null;
+    for (const collider of this.colliders.values()) {
+      const entry = findBuildingEntry(start, end, collider);
+      if (entry !== null && (nearest === null || entry < nearest)) nearest = entry;
+    }
+    return nearest;
+  }
+
   private forEachCell(
     bounds: Pick<BuildingColliderBounds, 'minX' | 'maxX' | 'minZ' | 'maxZ'>,
     callback: (cellKey: string) => void
@@ -384,6 +436,17 @@ export function registerBuildingColliders(
 /** Remove all building bounds owned by an unloaded tile. */
 export function unregisterBuildingColliders(tileKey: string): void {
   buildingSpatialIndex.removeTile(tileKey);
+}
+
+/** Where a line of sight first meets a loaded building, or null. */
+export function findBuildingInSight(start: CollisionPoint, end: CollisionPoint): CollisionPoint | null {
+  const t = buildingSpatialIndex.findNearestEntry(start, end);
+  if (t === null) return null;
+  return {
+    x: start.x + (end.x - start.x) * t,
+    y: start.y + (end.y - start.y) * t,
+    z: start.z + (end.z - start.z) * t,
+  };
 }
 
 /** Clear every loaded building bound, used when replacing the whole local world. */
