@@ -1,4 +1,4 @@
-import { initScene, render, updatePlaneMesh, removePlaneMesh, setOrigin, getOrigin, updateSkySystem, getRenderer } from './scene.js';
+import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, getRenderer } from './scene.js';
 import {
   initControls,
   updatePlane,
@@ -15,7 +15,6 @@ import {
   PlaneState
 } from './plane.js';
 import { initCameraControls, followPlane } from './camera.js';
-import { createConnection, Connection, WelcomeMessage } from './network.js';
 import {
   checkCollisionDetailed,
   clearBuildingColliders,
@@ -23,7 +22,7 @@ import {
   resetCollisionSweep,
   suppressBuildingCollisionsUntilClear,
 } from './collision.js';
-import { updateHUD, updatePlayerList, showCrashMessage, setTeleportToPlayerCallback, updateAutopilotIndicator } from './ui.js';
+import { updateHUD, showCrashMessage, updateAutopilotIndicator } from './ui.js';
 import { initLazyMinimap, updateLazyMinimap } from './minimap-loader.js';
 import { initTileManager, getTilesToLoad, getTilesToUnload, clearDistantWaterPolygonCache } from './tile-manager.js';
 import { createBuildingsForTile, invalidateBuildingLoads, removeBuildingsGroup } from './buildings.js';
@@ -44,29 +43,20 @@ import { createTreesForTile, removeTreesGroup } from './tree-layer.js';
 import { preloadElevationTiles, unloadDistantElevationTiles, getTerrainHeightAsync } from './elevation.js';
 import { initFlightAudio, playCrashSound, updateFlightAudio } from './flight-audio.js';
 import { StartupElevationCoordinator } from './startup-elevation.js';
-import { DEFAULT_LOCATION, ELEVATION, PLAYER_COLORS, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPANDED_TERRAIN } from './constants.js';
+import { DEFAULT_LOCATION, ELEVATION, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPANDED_TERRAIN } from './constants.js';
 import { initializeOvertureSources } from './overture-sources.js';
 import { getLoadingGate } from './loading-gate.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
-import { setPlayerTarget, updateInterpolation, getInterpolatedState, removeInterpolatedPlayer } from './interpolation.js';
 import * as THREE from 'three';
 import { cancelWorkerTasksForWorldChange } from './workers/index.js';
 import { TileLifecycleCoordinator } from './tile-lifecycle-coordinator.js';
 import {
   normalizeGeoCoordinates,
-  normalizeGeoState,
   parseGeoCoordinateFields,
   shouldRebaseLocalOrigin,
 } from './geo.js';
-import {
-  isRemotePlayerId,
-  playerListEntryChanged,
-  PlayerListRenderController,
-  staleRemotePlayerIds,
-} from './player-list-controller.js';
-
 // Tile meshes type
 interface TileMeshes {
   buildings: THREE.Group | null;
@@ -161,9 +151,9 @@ function handleHashChange(): void {
 window.addEventListener('hashchange', handleHashChange);
 
 // Game state
-let connection: Connection | null = null;
-let localId = '';
-let localColor = '#3b82f6';
+// The plane renderer keys meshes by id; there is only ever this one.
+const PLANE_ID = 'local';
+const PLANE_COLOR = '#3b82f6';
 let lastTime = 0;
 let isRunning = false;
 
@@ -272,27 +262,6 @@ function updateDynamicResolution(): void {
     renderer.setPixelRatio(currentPixelRatio);
     resolutionScalingActive = false;
   }
-}
-
-/**
- * Generate a unique local ID for offline/single-player mode
- */
-function generateLocalId(): string {
-  return 'local-' + Math.random().toString(36).substring(2, 11);
-}
-
-// All known players (including self)
-const players = new Map<string, PlaneState>();
-const playerListController = new PlayerListRenderController(updatePlayerList);
-
-function refreshPlayerList(): void {
-  playerListController.update(players, localId);
-}
-
-function removeKnownPlayer(id: string): void {
-  players.delete(id);
-  removeInterpolatedPlayer(id);
-  removePlaneMesh(id);
 }
 
 // Tile meshes tracking
@@ -630,17 +599,6 @@ function gameLoop(time: number): void {
       const planeState = getPlaneState();
       followPlane(planeState);
 
-      // Keep updating remote players and rendering during pause
-      updateInterpolation(cappedDelta);
-      for (const [id] of players) {
-        if (id !== localId) {
-          const interpolated = getInterpolatedState(id);
-          if (interpolated) {
-            updatePlaneMesh(interpolated, id, interpolated.color, cappedDelta);
-          }
-        }
-      }
-
       updateSkySystem(cappedDelta);
       render();
       requestAnimationFrame(gameLoop);
@@ -699,24 +657,7 @@ function gameLoop(time: number): void {
   // Update camera to follow plane
   followPlane(planeState);
 
-  // Update interpolation for remote players
-  updateInterpolation(cappedDelta);
-
-  // Update remote player meshes with interpolated positions
-  for (const [id] of players) {
-    if (id !== localId) {
-      const interpolated = getInterpolatedState(id);
-      if (interpolated) {
-        updatePlaneMesh(interpolated, id, interpolated.color, cappedDelta);
-      }
-    }
-  }
-
-  // Update local plane mesh
-  if (localId) {
-    updatePlaneMesh(planeState, localId, localColor, cappedDelta);
-    players.set(localId, planeState);
-  }
+  updatePlaneMesh(planeState, PLANE_ID, PLANE_COLOR, cappedDelta);
 
   updateFlightAudio(planeState.speed, getThrottleCommand(), time);
 
@@ -735,11 +676,6 @@ function gameLoop(time: number): void {
   // Update URL hash with current tile location
   updateLocationHash(planeState.lng, planeState.lat);
 
-  // Send position to server
-  if (connection) {
-    connection.sendPosition(planeState);
-  }
-
   // Tile selection allocates and scans several caches, so coordinate it at 5 Hz.
   if (time - lastTileUpdateTime >= TILE_UPDATE_INTERVAL) {
     lastTileUpdateTime = time;
@@ -754,112 +690,6 @@ function gameLoop(time: number): void {
 
   // Continue loop
   requestAnimationFrame(gameLoop);
-}
-
-/**
- * Handle welcome message from server
- */
-function handleWelcome(msg: WelcomeMessage): void {
-  console.log('Welcome! ID:', msg.id, 'Color:', msg.color);
-
-  // Remove the temporary local plane mesh before updating ID
-  const oldLocalId = localId;
-  const welcomeIds = new Set(Object.keys(msg.planes));
-  for (const id of [...players.keys()]) {
-    const isSupersededLocalId = id === oldLocalId && id !== msg.id;
-    if (isSupersededLocalId || !welcomeIds.has(id)) removeKnownPlayer(id);
-  }
-
-  localId = msg.id;
-  localColor = msg.color || '#3b82f6';
-  setPlaneIdentity(msg.id, msg.color);
-
-  // Add existing players
-  if (msg.planes) {
-    for (const [id, plane] of Object.entries(msg.planes)) {
-      const normalizedPlane = normalizeGeoState(plane);
-      players.set(id, normalizedPlane);
-      if (id !== localId) {
-        // Initialize interpolation for existing player
-        setPlayerTarget(id, normalizedPlane);
-        updatePlaneMesh(normalizedPlane, id, normalizedPlane.color);
-      }
-    }
-  }
-  // Keep local motion authoritative even if the server snapshot has stale spawn coordinates.
-  players.set(localId, getPlaneState());
-  refreshPlayerList();
-}
-
-/**
- * Handle sync message from server
- */
-function handleSync(planes: Record<string, PlaneState>): void {
-  const syncIds = new Set(Object.keys(planes));
-  const staleIds = staleRemotePlayerIds(players.keys(), syncIds, localId);
-  let displayedDataChanged = staleIds.length > 0;
-
-  for (const id of staleIds) removeKnownPlayer(id);
-
-  // Update players map and set interpolation targets
-  for (const [id, plane] of Object.entries(planes)) {
-    if (id !== localId) {
-      const normalizedPlane = normalizeGeoState(plane);
-      displayedDataChanged ||= playerListEntryChanged(players.get(id), normalizedPlane);
-      players.set(id, normalizedPlane);
-      // Set target for interpolation instead of directly updating mesh
-      setPlayerTarget(id, normalizedPlane);
-    }
-  }
-  if (displayedDataChanged) refreshPlayerList();
-}
-
-/**
- * Handle a steady-state update for one remote player.
- */
-function handlePlayerUpdated(player: PlaneState): void {
-  if (player.id === localId) return;
-  const normalizedPlane = normalizeGeoState(player);
-  const displayedDataChanged = playerListEntryChanged(
-    players.get(normalizedPlane.id),
-    normalizedPlane
-  );
-  players.set(normalizedPlane.id, normalizedPlane);
-  setPlayerTarget(normalizedPlane.id, normalizedPlane);
-  if (displayedDataChanged) refreshPlayerList();
-}
-
-/**
- * Handle player joined message
- */
-function handlePlayerJoined(player: PlaneState): void {
-  console.log('Player joined:', player.id);
-  const normalizedPlayer = normalizeGeoState(player);
-  players.set(normalizedPlayer.id, normalizedPlayer);
-  // Initialize interpolation for new player
-  setPlayerTarget(normalizedPlayer.id, normalizedPlayer);
-  updatePlaneMesh(normalizedPlayer, normalizedPlayer.id, normalizedPlayer.color);
-  refreshPlayerList();
-}
-
-/**
- * Handle player left message
- */
-function handlePlayerLeft(id: string): void {
-  if (!isRemotePlayerId(id, localId)) return;
-  console.log('Player left:', id);
-  removeKnownPlayer(id);
-  refreshPlayerList();
-}
-
-/** Drop remote rows immediately while PartySocket establishes a fresh session. */
-function handleDisconnect(): void {
-  for (const id of [...players.keys()]) {
-    if (id === localId) continue;
-    removeKnownPlayer(id);
-  }
-  if (localId) players.set(localId, getPlaneState());
-  refreshPlayerList();
 }
 
 /**
@@ -964,10 +794,6 @@ async function completeTeleport(
         `Terrain height lookup exceeded ${TELEPORT_ELEVATION_TIMEOUT_MS}ms; keeping spawn altitude`
       );
     }
-  }
-
-  if (teleportGeneration === tileLifecycle.generation && connection) {
-    connection.sendTeleport(lat, lng);
   }
 }
 
@@ -1093,31 +919,13 @@ async function init(): Promise<void> {
     // Initialize minimap
     initLazyMinimap(handleTeleport);
 
-    // Set up teleport-to-player callback for the player list UI
-    setTeleportToPlayerCallback(handleTeleport);
-
     // Initialize feature picker and modal (click on features to see properties)
     initFeatureModal();
     initFeaturePicker((features, worldPos) => {
       showFeatureModal(features, worldPos);
     });
 
-    // Generate local ID and color immediately so plane renders without network
-    localId = generateLocalId();
-    localColor = PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
-    setPlaneIdentity(localId, localColor);
-    players.set(localId, getPlaneState());
-    refreshPlayerList();
-
-    // Connect to multiplayer server
-    connection = createConnection('global', {
-      onWelcome: handleWelcome,
-      onSync: handleSync,
-      onPlayerUpdated: handlePlayerUpdated,
-      onPlayerJoined: handlePlayerJoined,
-      onPlayerLeft: handlePlayerLeft,
-      onDisconnect: handleDisconnect,
-    });
+    setPlaneIdentity(PLANE_ID, PLANE_COLOR);
 
     // Start loading gate indicator (non-blocking, just shows visual feedback)
     const loadingGate = getLoadingGate();
