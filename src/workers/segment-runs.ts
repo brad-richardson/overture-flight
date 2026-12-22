@@ -53,6 +53,12 @@ function parseRules(value: unknown): Array<{ range: Range; rule: Record<string, 
   }
 }
 
+const isWhole = (range: Range): boolean => range.from <= 0 && range.to >= 1;
+
+/** True if some rule holds for only a part of the road. */
+const isPartial = ({ bridges, tunnels, levels }: Rules): boolean =>
+  [...bridges, ...tunnels, ...levels].some(range => !isWhole(range));
+
 const covers = (ranges: readonly Range[], at: number): boolean =>
   ranges.some(range => at >= range.from && at <= range.to);
 
@@ -77,24 +83,13 @@ export function hasSpecialRuns(properties: Record<string, unknown>): boolean {
     || (typeof properties.level_rules === 'string' && properties.level_rules.includes('value'));
 }
 
-/** Neighboring tiles into which roads continue that are partly bridge or tunnel. */
-export function getNeededNeighbors({ features, bounds }: SourceTile): Array<{ dx: number; dy: number }> {
-  const needed = new Map<string, { dx: number; dy: number }>();
-  for (const feature of features) {
-    if (feature.layer !== 'segment' || !hasSpecialRuns(feature.properties)
-      || (feature.type !== 'LineString' && feature.type !== 'MultiLineString')) continue;
-    const { bridges, tunnels } = readRules(feature.properties);
-    if (![...bridges, ...tunnels].some(range => range.from > 0 || range.to < 1)) continue;
-    for (const line of linesOf(feature)) {
-      for (const end of [line[0], line[line.length - 1]]) {
-        if (!isCut(end, bounds)) continue;
-        const dx = end[0] < bounds.west ? -1 : end[0] > bounds.east ? 1 : 0;
-        const dy = end[1] > bounds.north ? -1 : end[1] < bounds.south ? 1 : 0;
-        needed.set(`${dx},${dy}`, { dx, dy });
-      }
-    }
-  }
-  return [...needed.values()];
+/** What makes a road special, or null if it is plain ground all along. */
+export function getSpecialParts(
+  properties: Record<string, unknown>
+): { isBridge: boolean; isPartial: boolean } | null {
+  if (!hasSpecialRuns(properties)) return null;
+  const rules = readRules(properties);
+  return { isBridge: rules.bridges.length > 0, isPartial: isPartial(rules) };
 }
 
 /** Flat map projection in meters. */
@@ -133,7 +128,8 @@ interface Piece {
 /** Position of a piece on its whole segment. */
 interface Placement { offset: number; total: number }
 
-function isCut([lng, lat]: number[], bounds: TileBounds): boolean {
+/** True if a line ends here only because the tile does. */
+export function isCut([lng, lat]: number[], bounds: TileBounds): boolean {
   const bufferX = (bounds.east - bounds.west) * (TILE_BUFFER - 1.5 * TILE_PIXEL);
   const bufferY = (bounds.north - bounds.south) * (TILE_BUFFER - 1.5 * TILE_PIXEL);
   return lng <= bounds.west - bufferX || lng >= bounds.east + bufferX
@@ -238,19 +234,18 @@ export class SegmentRuns {
 
     const rules = readRules(properties);
     const piece = this.toPiece(line, tile);
-    const isPartial = [...rules.bridges, ...rules.tunnels, ...rules.levels]
-      .some(range => range.from > 0 || range.to < 1);
-    const placement = isPartial ? this.place(piece, String(properties.id)) : { offset: 0, total: 1 };
+    const partial = isPartial(rules);
+    const placement = partial ? this.place(piece, String(properties.id)) : { offset: 0, total: 1 };
     return placement
-      ? this.runsFromRules(piece, rules, placement, isPartial)
+      ? this.runsFromRules(piece, rules, placement, partial)
       : this.runsFromPlace(piece, rules);
   }
 
-  private runsFromRules(piece: Piece, rules: Rules, { offset, total }: Placement, isPartial: boolean): Run[] {
+  private runsFromRules(piece: Piece, rules: Rules, { offset, total }: Placement, partial: boolean): Run[] {
     const { lengths } = piece;
     const last = lengths.length - 1;
     const cuts = new Set<number>([0, last]);
-    if (isPartial) {
+    if (partial) {
       for (const range of [...rules.bridges, ...rules.tunnels, ...rules.levels]) {
         for (const at of [range.from, range.to]) {
           const target = at * total - offset;
@@ -272,7 +267,7 @@ export class SegmentRuns {
     for (let i = 1; i < ordered.length; i++) {
       const from = ordered[i - 1];
       const to = ordered[i];
-      const at = isPartial ? (offset + (lengthAt(from) + lengthAt(to)) / 2) / total : 0.5;
+      const at = partial ? (offset + (lengthAt(from) + lengthAt(to)) / 2) / total : 0.5;
       const isBridge = covers(rules.bridges, at);
       const level = rules.levels.find(range => covers([range], at))?.value ?? 0;
       runs.push({
@@ -287,6 +282,8 @@ export class SegmentRuns {
 
   private runsFromPlace(piece: Piece, rules: Rules): Run[] {
     const usual = Math.max(1, ...rules.levels.map(({ value }) => value));
+    // Then only the levels are in doubt.
+    const isBridge = rules.bridges.some(isWhole);
     const runs: Run[] = [];
     for (let i = 1; i < piece.points.length; i++) {
       const [ax, az] = piece.points[i - 1];
@@ -295,7 +292,7 @@ export class SegmentRuns {
       let level = 0;
       if (rules.bridges.length > 0) {
         const mapped = this.hints.bridgeAlong(ax, az, bx, bz);
-        if (mapped !== null || this.hints.isWater((ax + bx) / 2, (az + bz) / 2)) {
+        if (isBridge || mapped !== null || this.hints.isWater((ax + bx) / 2, (az + bz) / 2)) {
           state = 'bridge';
           level = Math.max(1, mapped ?? usual);
         }

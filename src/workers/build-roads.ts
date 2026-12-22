@@ -45,7 +45,7 @@ export function buildRoads({ origin, tiles, baseFeatures, raiseAll }: BuildRoads
 
   const hints = new BridgeHintIndex(projection, baseFeatures);
   const network = new RoadNetwork(
-    projection, ordered, new SegmentRuns(projection, hints, ordered), rect, raiseAll);
+    projection, ordered, new SegmentRuns(projection, hints, ordered.filter(tile => !tile.source)), rect, raiseAll);
   if (network.links.length === 0) return null;
   const terrain = new TerrainSurface(
     home.grid, tiles.slice(1).flatMap(tile => (tile.grid ? [tile.grid] : [])));

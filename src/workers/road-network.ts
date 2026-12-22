@@ -14,6 +14,7 @@ import {
   sliceLine,
   type Projection,
   type SegmentRuns,
+  type SourceTile,
 } from './segment-runs.js';
 
 /** Roads only join roads, paths join paths, and rails join rails. */
@@ -51,6 +52,8 @@ export interface NetworkTile {
   dy: number;
   bounds: TileBounds;
   features: readonly ParsedFeature[];
+  /** The tile that the features were taken from, if not this one. */
+  source?: SourceTile;
 }
 
 const PATHS = new Set(['footway', 'steps', 'path', 'cycleway', 'pedestrian', 'bridleway']);
@@ -167,7 +170,7 @@ export class RoadNetwork {
         if (!way) continue;
         for (const line of linesOf(feature)) {
           const points = this.project(line);
-          for (const run of runs.runsOf(feature, line, tile)) {
+          for (const run of runs.runsOf(feature, line, tile.source ?? tile)) {
             if (run.state === 'tunnel') continue;
             const add = (): void => this.addLine(
               sliceLine(points, run.from, run.to), way, run.state === 'bridge', run.level, tile, rect,
