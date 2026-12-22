@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+/** The real number depends on the processor. */
+const POOL_SIZE = 2;
+
 const mocks = vi.hoisted(() => ({
   showNoGroundNotice: vi.fn(),
   stored: undefined as object | undefined,
 }));
 
+vi.mock('../src/workers/budget.js', () => ({ getWorkerPoolSize: () => 2 }));
 vi.mock('../src/ui.js', () => ({ showNoGroundNotice: mocks.showNoGroundNotice }));
 vi.mock('../src/scene.js', () => ({
   getScene: () => new THREE.Scene(), getRendererType: () => 'webgl', refreshSunShadow: () => {},
@@ -29,7 +33,7 @@ vi.mock('../src/compress-bytes.js', () => ({ decompressBytes: async () => new Ui
 import { clearAllExpandedTiles, createExpandedGroundForTile } from '../src/ground-texture/expanded-ground-layer.js';
 import { clearAllGroundTiles, createGroundForTile } from '../src/ground-texture/ground-layer.js';
 import { getTileSemaphore } from '../src/semaphore.js';
-import { FullPipelineWorkerPool, getFullPipelineWorkerPool, resetFullPipelineWorkerPool } from '../src/workers/index.js';
+import { getFullPipelineWorkerPool, resetFullPipelineWorkerPool } from '../src/workers/index.js';
 
 /** When each next worker is ready: after some seconds, never, or its script fails. The last one repeats. */
 let starts: (number | 'never' | 'fails')[];
@@ -74,10 +78,6 @@ class FakeWorker {
 }
 
 const seconds = (count: number) => vi.advanceTimersByTimeAsync(count * 1000);
-const poolSize = (): number => {
-  const count = created;
-  return new FullPipelineWorkerPool()['poolSize'] + count - created;
-};
 const freePlaces = (): number => getTileSemaphore()!.getAvailable();
 
 describe('starting the ground workers', () => {
@@ -122,7 +122,6 @@ describe('starting the ground workers', () => {
   });
 
   it('starts with the first one that is ready, and leaves no timer behind', async () => {
-    expect(poolSize()).toBeGreaterThan(1);
     starts = [25, 1, 25];
     const tile = createGroundForTile(5, 1, 14);
     await seconds(2);
@@ -132,7 +131,7 @@ describe('starting the ground workers', () => {
   });
 
   it('goes on when a script fails once', async () => {
-    starts = ['fails', ...Array<'never'>(poolSize() - 1).fill('never'), 1];
+    starts = ['fails', ...Array<'never'>(POOL_SIZE - 1).fill('never'), 1];
     const tile = createGroundForTile(6, 1, 14);
     await seconds(5);
     expect(await tile).not.toBeNull();
@@ -142,7 +141,7 @@ describe('starting the ground workers', () => {
     starts = ['fails'];
     const tile = createGroundForTile(7, 1, 14);
     await seconds(20);
-    expect(created).toBeLessThanOrEqual(poolSize() * 11);
+    expect(created).toBeLessThanOrEqual(POOL_SIZE * 11);
     await seconds(60);
     await tile;
   });
@@ -160,12 +159,12 @@ describe('starting the ground workers', () => {
     await seconds(0.5);
     expect(await next).not.toBeNull();
     await seconds(100);
-    expect(created).toBe(before + poolSize());
+    expect(created).toBe(before + POOL_SIZE);
     expect(mocks.showNoGroundNotice).not.toHaveBeenCalled();
   });
 
   it('tries a second time, as a slow script may be stored by then', async () => {
-    starts = [...Array<number>(poolSize()).fill(40), 1];
+    starts = [...Array<number>(POOL_SIZE).fill(40), 1];
     const tile = createGroundForTile(10, 1, 14);
     await seconds(40);
     expect(await tile).not.toBeNull();
