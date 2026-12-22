@@ -37,7 +37,8 @@ const SKIRT_DEPTH = 100;
  */
 export class TerrainQuad {
   private geometry: THREE.BufferGeometry;
-  private material: THREE.Material;
+  /** The plain material, until a shared one takes its place on WebGPU. */
+  private material: THREE.MeshStandardMaterial;
   private mesh: THREE.Mesh;
   private overlap: number;
   private originalWidth: number;
@@ -293,7 +294,7 @@ export class TerrainQuad {
       const elevHeight = Math.abs(elevSE.z - elevNW.z);
 
       // Apply terrain shader to material (WebGL path uses onBeforeCompile)
-      applyTerrainShader(this.material as THREE.MeshStandardMaterial, {
+      applyTerrainShader(this.material, {
         elevationTexture,
         verticalExaggeration,
         bounds: elevationBounds,
@@ -337,7 +338,7 @@ export class TerrainQuad {
     verticalExaggeration: number = ELEVATION.VERTICAL_EXAGGERATION
   ): Promise<void> {
     // Dynamically import TSL terrain shader to avoid bundling in WebGL build
-    const { createTSLTerrainMaterial, createElevationDataTextureWebGPU } = await import('./terrain-shader-tsl.js');
+    const { applyTSLTerrainMaterial, createElevationDataTextureWebGPU } = await import('./terrain-shader-tsl.js');
 
     if (this.disposed) {
       throw new Error('Cannot apply elevation to a disposed TerrainQuad');
@@ -365,7 +366,8 @@ export class TerrainQuad {
       const existingColorTexture = this.colorTexture ?? undefined;
 
       // Create TSL terrain material
-      const { material: newMaterial, setColorTexture } = await createTSLTerrainMaterial({
+      const setColorTexture = await applyTSLTerrainMaterial({
+        mesh: this.mesh,
         elevationTexture,
         verticalExaggeration,
         tileCenter: new THREE.Vector3(elevCenterX, 0, elevCenterZ),
@@ -379,17 +381,15 @@ export class TerrainQuad {
 
       if (this.disposed) {
         setColorTexture(null);
-        newMaterial.dispose();
+        this.mesh.dispose();
         throw new Error('TerrainQuad was disposed while applying WebGPU elevation');
       }
 
       // Dispose old material and replace
       if (this.materialType === 'standard') {
-        removeTerrainShader(this.material as THREE.MeshStandardMaterial);
+        removeTerrainShader(this.material);
+        this.material.dispose();
       }
-      this.material.dispose();
-      this.material = newMaterial;
-      this.mesh.material = newMaterial;
       this.materialType = 'node';
       this.setColorTextureCallback = setColorTexture;
 
@@ -456,7 +456,7 @@ export class TerrainQuad {
       this.setColorTextureCallback(texture, getRoadField(texture));
     } else {
       // WebGL path: use standard material .map property
-      const material = this.material as THREE.MeshStandardMaterial;
+      const material = this.material;
       material.map = texture;
       setTerrainRoadField(material, getRoadField(texture));
     }
@@ -480,7 +480,7 @@ export class TerrainQuad {
    * Get the material
    */
   getMaterial(): THREE.Material {
-    return this.material;
+    return this.mesh.material as THREE.Material;
   }
 
   /**
@@ -494,7 +494,7 @@ export class TerrainQuad {
 
     // Clear material references regardless of renderer or texture ownership.
     if (this.materialType === 'standard') {
-      const standardMaterial = this.material as THREE.MeshStandardMaterial;
+      const standardMaterial = this.material;
       standardMaterial.map = null;
       removeTerrainShader(standardMaterial);
     } else {
@@ -504,7 +504,9 @@ export class TerrainQuad {
     const colorTexture = this.colorTexture;
     this.colorTexture = null;
     this.geometry.dispose();
-    this.material.dispose();
+    // Other tiles use the node material as well
+    if (this.materialType === 'standard') this.material.dispose();
+    this.mesh.dispose();
 
     if (disposeColorTexture && colorTexture) {
       // Use deferred disposal for WebGPU compatibility
