@@ -135,6 +135,18 @@ describe('ground painter', () => {
     ]);
   });
 
+  it('counts treatment basins as open water, so none of their neighbors shows a seam', () => {
+    const { canvas, ops } = recordingCanvas();
+    renderTileTextureToCanvas(canvas, [
+      poly('water', { subtype: 'wastewater', class: 'wastewater' }, square(-71.013, 42.366)),
+      poly('water', { subtype: 'lake', class: 'lake' }, square(-71.011, 42.366)),
+    ], BOUNDS);
+    expect(ops.filter(op => op.type === 'fill').map(op => [op.style, op.outlines])).toEqual([
+      [css(getWaterColor({ class: 'lake' })), 2],
+      [css(getWaterColor({ class: 'wastewater' })), 1],
+    ]);
+  });
+
   it('keeps islands dry, whichever way round their outline comes', () => {
     const [island] = square(-71.0125, 42.3665, 0.0005);
     for (const hole of [island, [...island].reverse()]) {
