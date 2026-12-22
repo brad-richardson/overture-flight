@@ -66,11 +66,15 @@ export function showReloadNotice(problem: string): void {
   notice.setAttribute('role', 'alert');
   notice.append(problem);
 
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = 'Reload';
-  button.addEventListener('click', () => location.reload());
-  notice.append(button);
+  const addButton = (label: string, action: () => void): void => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', action);
+    notice.append(button);
+  };
+  addButton('Reload', () => location.reload());
+  addButton('Close', () => { notice.hidden = true; });
   document.body.append(notice);
 }
 

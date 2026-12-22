@@ -526,6 +526,10 @@
       font-size: 14px;
     }
 
+    #reload-notice[hidden] {
+      display: none;
+    }
+
     #reload-notice button {
       min-height: 40px;
       padding: 8px 16px;
@@ -535,6 +539,12 @@
       color: black;
       font-size: 14px;
       cursor: pointer;
+    }
+
+    #reload-notice button:last-child {
+      padding: 8px;
+      background: none;
+      color: inherit;
     }
 
     /* Mobile controls - Joystick */
