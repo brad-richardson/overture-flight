@@ -64,6 +64,8 @@ interface PickableTile {
   z: number;
   load: FeatureLoader;
   state: 'waiting' | 'loading' | 'loaded' | 'failed';
+  /** Has not loaded since it last failed */
+  isTroubled?: boolean;
 }
 
 const registeredTiles = new Map<string, PickableTile>();
@@ -249,10 +251,15 @@ async function loadFeaturesForTile(key: string, load?: FeatureLoader): Promise<v
 
     storeFeatures(key, storedFeatures);
     tile.state = 'loaded';
-    retryPause = FIRST_RETRY_PAUSE;
+    tile.isTroubled = false;
+    // Data that was already here says nothing about the servers
+    if (!load && ![...registeredTiles.values()].some(other => other.isTroubled)) {
+      retryPause = FIRST_RETRY_PAUSE;
+    }
   } catch (error) {
     console.warn(`[FeaturePicker] Failed to load features for tile ${key}:`, error);
     tile.state = 'failed';
+    tile.isTroubled = true;
     retryFailedTilesLater();
   }
 }
