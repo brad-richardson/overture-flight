@@ -2,7 +2,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { Protocol } from 'pmtiles';
-import { LOCATIONS } from './constants.js';
+import { LOCATIONS, type Location } from './constants.js';
 import {
   GeocoderHttpError,
   GeocoderNetworkError,
@@ -10,6 +10,8 @@ import {
   GeocoderTimeoutError,
   searchGeocoder,
 } from './geocoder.js';
+import { pickRandomLocation } from './random-location.js';
+import { SearchRateLimiter } from './search-rate-limiter.js';
 import { getOvertureSources } from './overture-sources.js';
 import type { PlaneState } from './plane.js';
 import { setFeaturePickerEnabled, isFeaturePickerEnabled } from './feature-picker.js';
@@ -88,6 +90,20 @@ let currentPlaneState: PlaneState | null = null;
 // Click vs drag detection
 let mouseDownPos: { x: number; y: number } | null = null;
 const DRAG_THRESHOLD = 5; // pixels
+
+// Location search: a new search replaces one still in flight
+const searchLimiter = new SearchRateLimiter({
+  minInterval: 1_000,
+  maxPerWindow: 10,
+  windowMs: 60_000,
+});
+let latestSearchId = 0;
+
+const JUMP_DELAY = 1000; // ms to show the destination before teleporting
+let jumpTimeout: ReturnType<typeof setTimeout> | null = null;
+
+const HINT_DURATION = 3000; // ms
+let hintTimeout: ReturnType<typeof setTimeout> | null = null;
 
 // DOM elements
 let modal: HTMLElement | null = null;
@@ -171,6 +187,53 @@ function updateCoordsDisplay(lng: number, lat: number): void {
 }
 
 /**
+ * Replaces the footer hint with a status message, for a moment by default.
+ */
+function showHint(message: string, duration: number | null = HINT_DURATION): void {
+  const hint = document.getElementById('minimap-hint');
+  if (!hint) return;
+  hint.dataset.defaultText ??= hint.textContent ?? '';
+  hint.textContent = message;
+  if (hintTimeout) clearTimeout(hintTimeout);
+  hintTimeout = duration === null ? null : setTimeout(resetHint, duration);
+}
+
+function resetHint(): void {
+  const hint = document.getElementById('minimap-hint');
+  if (hint?.dataset.defaultText) hint.textContent = hint.dataset.defaultText;
+}
+
+/**
+ * Shows a destination on the map, then teleports there and closes the modal.
+ * Another jump started in the meantime takes over.
+ */
+function jumpTo(location: Location): void {
+  if (!map) return;
+
+  // Fly to location
+  map.flyTo({
+    center: [location.lng, location.lat],
+    zoom: 14,
+    duration: JUMP_DELAY
+  });
+
+  // Unlock and show target
+  isFollowing = false;
+  updateLockButton();
+  showTargetMarker(location.lng, location.lat);
+  updateCoordsDisplay(location.lng, location.lat);
+  showHint(`Flying to ${location.name}...`);
+
+  // Teleport after animation
+  if (jumpTimeout) clearTimeout(jumpTimeout);
+  jumpTimeout = setTimeout(() => {
+    jumpTimeout = null;
+    onTeleportCallback?.(location.lat, location.lng);
+    closeModal();
+  }, JUMP_DELAY);
+}
+
+/**
  * Performs a search using the Overture geocoder HTTP endpoint.
  *
  * @param query - The location search query string
@@ -179,8 +242,18 @@ function updateCoordsDisplay(lng: number, lat: number): void {
 async function searchLocation(query: string): Promise<void> {
   if (!query.trim() || !map) return;
 
+  const waitMs = searchLimiter.tryAcquire(performance.now());
+  if (waitMs > 0) {
+    showHint(`Searching too fast. Try again in ${Math.ceil(waitMs / 1000)}s.`);
+    return;
+  }
+
+  const searchId = ++latestSearchId;
+  showHint('Searching...', null);
   try {
     const results = await searchGeocoder(query, { limit: 1 });
+    if (searchId !== latestSearchId) return;
+    resetHint();
 
     if (results.length > 0) {
       const { lat, lon } = results[0];
@@ -205,6 +278,8 @@ async function searchLocation(query: string): Promise<void> {
       alert(`No results found for "${query}". Try a different search term.`);
     }
   } catch (e) {
+    if (searchId !== latestSearchId) return;
+    resetHint();
     console.error('Geocoding failed:', e);
     if (e instanceof GeocoderTimeoutError) {
       alert('Search timed out. Please try again.');
@@ -868,7 +943,7 @@ export function initMinimap(onTeleport: (lat: number, lng: number) => void): voi
     });
 
     searchInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.repeat) {
         searchLocation(searchInput.value);
       }
     });
@@ -886,34 +961,18 @@ export function initMinimap(onTeleport: (lat: number, lng: number) => void): voi
     locationsSelect.addEventListener('change', (e) => {
       const key = (e.target as HTMLSelectElement).value;
       if (key && LOCATIONS[key] && map) {
-        const loc = LOCATIONS[key];
-
-        // Fly to location
-        map.flyTo({
-          center: [loc.lng, loc.lat],
-          zoom: 14,
-          duration: 1000
-        });
-
-        // Unlock and show target
-        isFollowing = false;
-        updateLockButton();
-        showTargetMarker(loc.lng, loc.lat);
-        updateCoordsDisplay(loc.lng, loc.lat);
-
-        // Teleport after animation
-        setTimeout(() => {
-          if (onTeleportCallback) {
-            onTeleportCallback(loc.lat, loc.lng);
-          }
-          closeModal();
-        }, 1000);
+        jumpTo(LOCATIONS[key]);
 
         // Reset select
         locationsSelect.value = '';
       }
     });
   }
+
+  // Random location button
+  document.getElementById('minimap-random-btn')?.addEventListener('click', () => {
+    jumpTo(pickRandomLocation(currentPlaneState));
+  });
 
   // X-Ray mode toggle
   const xrayCheckbox = document.getElementById('xray-checkbox') as HTMLInputElement | null;

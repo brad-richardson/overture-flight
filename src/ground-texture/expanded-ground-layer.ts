@@ -496,9 +496,10 @@ export function getExpandedQueueLength(): number {
 }
 
 /**
- * Clear all expanded ground tiles and textures
+ * Remove every expanded tile and pending load, keeping cached textures and the
+ * record of promoted core tiles. Used when the outer ring is turned off mid-flight.
  */
-export function clearAllExpandedTiles(): void {
+export function unloadExpandedTiles(): void {
   // Invalidate in-flight work before clearing active state. Clearing key slots
   // lets the new generation queue replacements; the separate outstanding count
   // keeps them within the work budget until older generations settle.
@@ -511,6 +512,13 @@ export function clearAllExpandedTiles(): void {
   activeExpandedTiles.clear();
   expandedTileQueue.length = 0;
   queuedExpandedTileKeys.clear();
+}
+
+/**
+ * Clear all expanded ground tiles and textures
+ */
+export function clearAllExpandedTiles(): void {
+  unloadExpandedTiles();
   promotedTiles.clear();
 
   // Clear texture cache

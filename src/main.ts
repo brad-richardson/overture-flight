@@ -1,10 +1,11 @@
-import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, getRenderer } from './scene.js';
+import { initScene, render, updatePlaneMesh, setOrigin, getOrigin, updateSkySystem, getRenderer, setShadowsEnabled } from './scene.js';
 import {
   initControls,
   updatePlane,
   getPlaneState,
   setPlaneIdentity,
   teleportPlane,
+  setControlSensitivity,
   setMobileInput,
   setPlaneAltitude,
   resetPlaneWithTerrainAwareness,
@@ -36,6 +37,7 @@ import {
   getExpandedTilesToUnload,
   pruneExpandedQueue,
   removeExpandedTile,
+  unloadExpandedTiles,
   clearAllExpandedTiles,
 } from './ground-texture/index.js';
 import { createTreesForTile, removeTreesGroup } from './tree-layer.js';
@@ -45,6 +47,8 @@ import { DEFAULT_LOCATION, ELEVATION, PLANE_RENDER, FLIGHT, GROUND_TEXTURE, EXPA
 import { initializeOvertureSources } from './overture-sources.js';
 import { getLoadingGate } from './loading-gate.js';
 import { initMobileControls, getJoystickState, getThrottleState } from './mobile-controls.js';
+import { GRAPHICS_PRESETS, loadSettings, type Settings } from './settings.js';
+import { initSettingsPanel } from './settings-panel.js';
 import { initFeaturePicker, clearAllFeatures, unregisterTileForLazyPicking } from './feature-picker.js';
 import { initFeatureModal, showFeatureModal } from './feature-modal.js';
 import * as THREE from 'three';
@@ -177,22 +181,38 @@ const CRITICAL_FPS_THRESHOLD = 15;    // Throttle core tile loading below this
 const RESOLUTION_REDUCE_FPS = 25;     // Reduce pixel ratio below this FPS
 const RESOLUTION_RESTORE_FPS = 40;    // Restore pixel ratio above this FPS
 const REDUCED_PIXEL_RATIO = 1.0;      // Target when reducing (1.0 = native resolution)
-let basePixelRatio = Math.min(window.devicePixelRatio, 1.5);
+let settings = loadSettings();
+const getBasePixelRatio = (): number =>
+  Math.min(window.devicePixelRatio, GRAPHICS_PRESETS[settings.graphicsQuality].maxPixelRatio);
+let basePixelRatio = getBasePixelRatio();
 let currentPixelRatio = basePixelRatio;
 let resolutionScalingActive = false;
 
-// Update base pixel ratio when device pixel ratio changes (monitor switch, zoom)
-window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
-  basePixelRatio = Math.min(window.devicePixelRatio, 1.5);
+function updateBasePixelRatio(): void {
+  basePixelRatio = getBasePixelRatio();
   // If not in reduced mode, update current ratio to match new base
   if (!resolutionScalingActive) {
     currentPixelRatio = basePixelRatio;
     const renderer = getRenderer();
-    if (renderer) {
+    // Setting the ratio reallocates the canvas, so skip it when nothing changed.
+    if (renderer && renderer.getPixelRatio() !== currentPixelRatio) {
       renderer.setPixelRatio(currentPixelRatio);
     }
   }
-});
+}
+
+/** Apply player settings to the running game. */
+function applySettings(next: Settings): void {
+  settings = next;
+  const graphics = GRAPHICS_PRESETS[settings.graphicsQuality];
+  setControlSensitivity(settings.controlSensitivity);
+  setShadowsEnabled(graphics.shadows);
+  updateBasePixelRatio();
+  if (!graphics.expandedTerrain) unloadExpandedTiles();
+}
+
+// Update base pixel ratio when device pixel ratio changes (monitor switch, zoom)
+window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', updateBasePixelRatio);
 
 function initFpsCounter(): void {
   if (!import.meta.env.DEV) return;
@@ -540,7 +560,12 @@ async function updateTiles(
   // === Expanded terrain loading (Z14 outer ring, no buildings) ===
   // Loads terrain + roads for a larger area to avoid "edge of world"
   // Only load when FPS is above threshold to avoid adding load when struggling
-  if (EXPANDED_TERRAIN.ENABLED && GROUND_TEXTURE.ENABLED && currentFps >= EXPANDED_TERRAIN_MIN_FPS) {
+  if (
+    EXPANDED_TERRAIN.ENABLED
+    && GROUND_TEXTURE.ENABLED
+    && GRAPHICS_PRESETS[settings.graphicsQuality].expandedTerrain
+    && currentFps >= EXPANDED_TERRAIN_MIN_FPS
+  ) {
     // Build set of core tile keys (tiles that get full processing with buildings)
     const coreTileKeys = new Set(tilesToLoad.map(t => t.key));
 
@@ -863,6 +888,10 @@ async function init(): Promise<void> {
 
     // Initialize Three.js scene
     await initScene();
+
+    // Apply saved settings before the first tiles load
+    applySettings(settings);
+    initSettingsPanel(settings, applySettings);
 
     // Initialize FPS counter (development only)
     initFpsCounter();

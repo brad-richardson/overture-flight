@@ -1,5 +1,6 @@
 import { FLIGHT, DEFAULT_LOCATION } from './constants.js';
 import { clampMercatorLatitude, normalizeGeoCoordinates, normalizeLongitude } from './geo.js';
+import { isFormControlKey } from './keyboard-target.js';
 
 /**
  * Plane state interface
@@ -97,6 +98,13 @@ const mobileInput = {
   throttleDown: false,
 };
 
+// Pilot-chosen multiplier on pitch and roll rates
+let controlSensitivity = 1;
+
+export function setControlSensitivity(sensitivity: number): void {
+  controlSensitivity = sensitivity;
+}
+
 /**
  * Set mobile joystick input
  */
@@ -132,6 +140,7 @@ function resetAllInputs(): void {
  */
 export function initControls(): void {
   document.addEventListener('keydown', (e) => {
+    if (isFormControlKey(e.target, e.code)) return;
     handleKeyChange(e.code, true);
   });
 
@@ -205,13 +214,13 @@ export function updatePlane(deltaTime: number): void {
 
   // Handle pitch input (analog)
   if (clampedPitch !== 0) {
-    planeState.pitch += clampedPitch * FLIGHT.PITCH_RATE * deltaTime;
+    planeState.pitch += clampedPitch * FLIGHT.PITCH_RATE * controlSensitivity * deltaTime;
     planeState.pitch = Math.max(-45, Math.min(45, planeState.pitch));
   }
 
   // Handle roll input (analog)
   if (clampedRoll !== 0) {
-    planeState.roll += clampedRoll * FLIGHT.ROLL_RATE * deltaTime;
+    planeState.roll += clampedRoll * FLIGHT.ROLL_RATE * controlSensitivity * deltaTime;
     planeState.roll = Math.max(-60, Math.min(60, planeState.roll));
   }
 
