@@ -161,7 +161,10 @@ describe('details of a clicked building', () => {
       }
       for (let x = 0; x < 60; x++) {
         keys.push(`buildings-14/${x}/0`);
+        const isHandedOver = x % 2 === 0; // Otherwise it is downloaded when clicking is turned on
+        setFeaturePickerEnabled(isHandedOver);
         registerBuildingsForPicking(x, 0, 14, `buildings-14/${x}/0`, DOWNLOADED);
+        setFeaturePickerEnabled(true);
         await vi.advanceTimersByTimeAsync(10_000);
       }
       // At first and after 15, 45, 105, 225 and 465 seconds
