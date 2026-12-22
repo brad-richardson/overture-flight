@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import {
   LazyMinimapController,
   type MinimapModule,
@@ -20,14 +20,14 @@ const plane = (lat: number): PlaneState => ({
 });
 
 function fakeModule(): MinimapModule & {
-  initMinimap: ReturnType<typeof vi.fn>;
-  updateMinimap: ReturnType<typeof vi.fn>;
-  openMinimap: ReturnType<typeof vi.fn>;
+  initMinimap: Mock<MinimapModule['initMinimap']>;
+  updateMinimap: Mock<MinimapModule['updateMinimap']>;
+  openMinimap: Mock<MinimapModule['openMinimap']>;
 } {
   return {
-    initMinimap: vi.fn(),
-    updateMinimap: vi.fn(),
-    openMinimap: vi.fn(),
+    initMinimap: vi.fn<MinimapModule['initMinimap']>(),
+    updateMinimap: vi.fn<MinimapModule['updateMinimap']>(),
+    openMinimap: vi.fn<MinimapModule['openMinimap']>(),
   };
 }
 

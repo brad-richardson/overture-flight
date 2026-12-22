@@ -19,9 +19,9 @@ The flight simulator has evolved from the original MapLibre-based design to a fu
 
 ### UI Improvements
 
-- [ ] Add geocoding rate limiting for location search
+- [x] Add geocoding rate limiting for location search
 - [x] Add coordinate validation and normalization for teleport locations
-- [ ] Add "random location" button
+- [x] Add "random location" button
 
 ### Visual Enhancements
 
@@ -37,8 +37,8 @@ The flight simulator has evolved from the original MapLibre-based design to a fu
 
 ### Settings Panel
 
-- [ ] Add control sensitivity options
-- [ ] Add graphics quality settings
+- [x] Add control sensitivity options
+- [x] Add graphics quality settings
 - [ ] Add audio volume controls
 
 ### Deployment

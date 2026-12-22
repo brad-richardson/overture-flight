@@ -1,0 +1,34 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # three has no stable releases, so every update can break something.
+      # Keep it with its types and out of the routine group.
+      three:
+        patterns:
+          - three
+          - "@types/three"
+      minor-and-patch:
+        patterns: ["*"]
+        exclude-patterns:
+          - three
+          - "@types/three"
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types:
+          - minor
+          - patch

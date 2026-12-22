@@ -28,6 +28,7 @@ let renderer: THREE.WebGLRenderer | null = null;
 let rendererType: RendererType = 'webgl';
 let sunLight: THREE.DirectionalLight | null = null;
 let shadowFocus: ShadowFocus | null = null;
+let shadowsEnabled = true;
 let planeModel: THREE.Group | null = null;
 const planeMeshes = new Map<string, THREE.Object3D>(); // id -> mesh
 const propellerMeshes = new Map<string, THREE.Object3D>(); // id -> propeller node
@@ -157,10 +158,6 @@ export async function initScene(): Promise<{
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.shadowMap.enabled = true;
-  // PCFSoftShadowMap only supported in WebGL; WebGPU uses default shadow type
-  if (rendererType === 'webgl') {
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  }
 
   // Replace map container content with Three.js canvas
   const container = document.getElementById('map');
@@ -486,6 +483,19 @@ export function getRenderer(): THREE.WebGLRenderer | null {
 }
 
 /**
+ * Turn sun shadows on or off, skipping the shadow pass while off.
+ *
+ * This leaves castShadow alone: on WebGPU (three r182), toggling it disposes a
+ * shadow node that cached materials still use, and the next render throws.
+ */
+export function setShadowsEnabled(enabled: boolean): void {
+  if (!sunLight) return;
+  shadowsEnabled = enabled;
+  sunLight.shadow.intensity = enabled ? 1 : 0;
+  sunLight.shadow.needsUpdate = true; // Even when off, so the shadow map always exists
+}
+
+/**
  * Get the renderer type (webgpu or webgl)
  */
 export function getRendererType(): RendererType {
@@ -507,12 +517,12 @@ export function updateSunShadow(
   shadowFocus = wanted;
   sunLight.target.position.set(wanted.x, groundHeight, wanted.z);
   sunLight.position.copy(sunLight.target.position).add(SUN_OFFSET);
-  sunLight.shadow.needsUpdate = true;
+  refreshSunShadow();
 }
 
 /** Redraw shadows on the next frame, because nearby buildings changed. */
 export function refreshSunShadow(): void {
-  if (sunLight) sunLight.shadow.needsUpdate = true;
+  if (sunLight && shadowsEnabled) sunLight.shadow.needsUpdate = true;
 }
 
 /**
