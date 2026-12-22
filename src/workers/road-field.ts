@@ -40,13 +40,16 @@ const getRounding = (halfWidth: number): number => Math.max(0, 1 - halfWidth / 2
 
 export const EDGE_BYTE = (ROAD_FIELD_OUTSIDE / ROAD_FIELD_SPAN) * 255;
 
-/** What counts as a narrow gap between lines: half a pixel outside to one inside. */
-const GAP_BYTE_MIN = ((ROAD_FIELD_OUTSIDE - 0.5) / ROAD_FIELD_SPAN) * 255;
-const GAP_BYTE_MAX = ((ROAD_FIELD_OUTSIDE + 1) / ROAD_FIELD_SPAN) * 255;
+/** Gaps between lines side by side are kept from this many pixels on, and closed below. */
+const MIN_GAP = 0.6;
+/** Below this, the middle of a gap can fall between texture pixels, so it is made this deep in all. */
+const WIDE_GAP = 2;
+/** Lines beside a gap get no lower than just outside their edge, or narrow ones would break up. */
+const GAP_FLOOR_BYTE = ((ROAD_FIELD_OUTSIDE - 0.15) / ROAD_FIELD_SPAN) * 255;
 
 /**
- * A line stops short of one of another color. Otherwise the two colors blend
- * from pixel to pixel along the edge, and it looks jagged. Taxiways still join runways.
+ * Lines side by side that differ more than this in tone always keep a gap. Otherwise
+ * the two colors blend from pixel to pixel along the edge, and it looks jagged.
  */
 const getDifferentTone = (channel: number): number => (channel === PATH_CHANNEL ? 40 : 60);
 
@@ -59,6 +62,19 @@ export function getMetersPerPixel(bounds: TileBounds, size: number): number {
   return ((bounds.east - bounds.west) * 111320 * Math.cos(middle)) / size;
 }
 
+/** For lines side by side: what else is near a pixel, besides the line it is closest to. */
+class Neighbors {
+  /** Which way the closest line is, as a vector of length 127. */
+  readonly toward: Int8Array;
+  /** The same distance as in the field, to the closest line on the other side. */
+  readonly across: Uint8Array;
+
+  constructor(size: number) {
+    this.toward = new Int8Array(size * size * 2);
+    this.across = new Uint8Array(size * size);
+  }
+}
+
 /** Raise the field around one straight piece of road. */
 function drawPiece(
   field: Uint8Array,
@@ -66,9 +82,9 @@ function drawPiece(
   ax: number, ay: number, bx: number, by: number,
   halfWidth: number,
   channel: number,
-  tone: number | null
+  tone: number | null,
+  neighbors: Neighbors | null
 ): void {
-  const differentTone = getDifferentTone(channel);
   const rounding = getRounding(halfWidth) ** 2;
   const height = Math.sqrt(halfWidth * halfWidth + rounding) + ROAD_FIELD_OUTSIDE;
   const reach = Math.sqrt(height * height - rounding);
@@ -106,11 +122,23 @@ function drawPiece(
       const ox = px - t * dx;
       const oy = py - t * dy;
       const value = (height - Math.sqrt(ox * ox + oy * oy + rounding)) * scale;
-      const index = (y * size + x) * ROAD_FIELD_CHANNELS;
+      const pixel = y * size + x;
+      const index = pixel * ROAD_FIELD_CHANNELS;
       const previous = field[index + channel];
+      if (neighbors) {
+        const { toward, across } = neighbors;
+        const length = Math.sqrt(ox * ox + oy * oy) + 1e-6;
+        const isAcross = previous > 0
+          && (toward[pixel * 2] * ox + toward[pixel * 2 + 1] * oy) / length < -127 * 0.6;
+        if (value <= previous) {
+          if (isAcross && value > across[pixel]) across[pixel] = value;
+          continue;
+        }
+        if (isAcross) across[pixel] = previous;
+        toward[pixel * 2] = (ox / length) * 127;
+        toward[pixel * 2 + 1] = (oy / length) * 127;
+      }
       if (value <= previous) continue;
-      if (tone !== null && previous > TONE_BYTE
-        && Math.abs(field[index + TONE_CHANNEL] - tone) > differentTone) continue;
       field[index + channel] = Math.min(255, Math.round(value));
       // Roads come most important first, so a crossing keeps the bigger one.
       if (tone === null || previous >= EDGE_BYTE) continue;
@@ -132,42 +160,46 @@ export function buildRoadField(
   const sorted = [...roads].sort((a, b) => b.priority - a.priority);
 
   // Roads lie on top of paths, so they come last and have the last word on the tone.
-  for (const road of [...sorted.filter(isPath), ...sorted.filter(road => !isPath(road))]) {
-    for (const line of road.lines) {
-      addLineDistance(
-        field, isPath(road) ? PATH_CHANNEL : ROAD_CHANNEL, line, road.width / metersPerPixel, bounds, size,
-        Math.round(road.tone * 255));
+  for (const channel of [PATH_CHANNEL, ROAD_CHANNEL]) {
+    const lines = sorted.filter(road => isPath(road) === (channel === PATH_CHANNEL));
+    if (lines.length === 0) continue;
+    const neighbors = new Neighbors(size);
+    for (const road of lines) {
+      for (const line of road.lines) {
+        addLineDistance(
+          field, channel, line, road.width / metersPerPixel, bounds, size, Math.round(road.tone * 255), neighbors);
+      }
     }
-  }
-  if (sorted.length > 1) {
-    fillGaps(field, ROAD_CHANNEL, size);
-    fillGaps(field, PATH_CHANNEL, size);
+    sharpenGaps(field, channel, size, neighbors);
   }
   return field;
 }
 
 /**
- * Close gaps about a pixel wide between lines side by side. Too narrow to store,
- * they would show as a row of holes. Only raises pixels lower than those on both
- * sides, so it leaves single lines alone.
+ * Gaps between lines side by side are hard to store: where they fall between
+ * pixels they vanish, and look like a row of holes. How wide a gap is doesn't
+ * depend on the pixels, so either deepen all of it or close all of it.
  */
-function fillGaps(field: Uint8Array, channel: number, size: number): void {
-  const row = size * ROAD_FIELD_CHANNELS;
-  const toTone = TONE_CHANNEL - channel;
+function sharpenGaps(field: Uint8Array, channel: number, size: number, { toward, across }: Neighbors): void {
+  const pixelBytes = 255 / ROAD_FIELD_SPAN;
   const differentTone = getDifferentTone(channel);
-  const source = field.slice();
-  for (let y = 1; y < size - 1; y++) {
-    const end = (y + 1) * row - ROAD_FIELD_CHANNELS + channel;
-    for (let i = y * row + ROAD_FIELD_CHANNELS + channel; i < end; i += ROAD_FIELD_CHANNELS) {
-      const value = source[i];
-      if (value < GAP_BYTE_MIN || value > GAP_BYTE_MAX) continue;
-      let filled = value;
-      for (const step of [ROAD_FIELD_CHANNELS, row - ROAD_FIELD_CHANNELS, row, row + ROAD_FIELD_CHANNELS]) {
-        const lower = Math.min(source[i - step], source[i + step]);
-        if (lower <= filled) continue;
-        if (Math.abs(source[i - step + toTone] - source[i + step + toTone]) < differentTone) filled = lower;
-      }
-      field[i] = filled;
+  for (let pixel = 0; pixel < across.length; pixel++) {
+    const other = across[pixel];
+    if (other === 0) continue;
+    const index = pixel * ROAD_FIELD_CHANNELS;
+    const value = field[index + channel];
+    const gap = (2 * EDGE_BYTE - value - other) / pixelBytes;
+    // 1 in the middle of the gap, 0 from half a pixel on
+    const middle = 1 - Math.abs(value - other) / pixelBytes;
+    if (middle <= 0) continue;
+    const step = Math.round(toward[pixel * 2] / 127) + Math.round(toward[pixel * 2 + 1] / 127) * size;
+    const toneAt = (at: number): number => field[at * ROAD_FIELD_CHANNELS + TONE_CHANNEL] ?? 0;
+    const isSameTone = Math.abs(toneAt(pixel + step) - toneAt(pixel - step)) <= differentTone;
+    if (gap >= MIN_GAP || !isSameTone) {
+      const depth = Math.max(0, WIDE_GAP - gap) * middle * pixelBytes;
+      field[index + channel] = Math.max(0, value - depth, Math.min(value, GAP_FLOOR_BYTE));
+    } else {
+      field[index + channel] = Math.max(value, EDGE_BYTE + 0.3 * pixelBytes);
     }
   }
 }
@@ -180,7 +212,8 @@ export function addLineDistance(
   widthPixels: number,
   bounds: TileBounds,
   size: number,
-  tone: number | null = null
+  tone: number | null = null,
+  neighbors: Neighbors | null = null
 ): void {
   const scaleX = size / (bounds.east - bounds.west);
   const scaleY = size / (bounds.north - bounds.south);
@@ -192,7 +225,7 @@ export function addLineDistance(
       (bounds.north - line[i - 1][1]) * scaleY - 0.5,
       (line[i][0] - bounds.west) * scaleX - 0.5,
       (bounds.north - line[i][1]) * scaleY - 0.5,
-      Math.max(MIN_HALF_WIDTH, widthPixels / 2), channel, tone
+      Math.max(MIN_HALF_WIDTH, widthPixels / 2), channel, tone, neighbors
     );
   }
 }

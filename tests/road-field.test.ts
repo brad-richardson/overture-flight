@@ -104,27 +104,43 @@ describe('road field', () => {
     expect(pathAt(field, 30, 34)).toBeCloseTo(0, 1);
   });
 
-  it('joins a taxiway to a runway, but keeps a dirt path off a paved one', () => {
-    const cross = (tone: number, other: number): Uint8Array => buildRoadField([
-      road([[0, 32], [63, 32]], 8, { priority: 9, tone }), road([[32, 0], [32, 63]], 4, { tone: other }),
-    ], BOUNDS, SIZE);
-    const airport = cross(0.5, 0.33);
-    const paths = cross(0.75, 1);
-    for (let y = 22; y <= 32; y++) expect(distanceAt(airport, 32, y)).toBeGreaterThan(0.5);
-    const lowest = Math.min(...[24, 25, 26, 27, 28].map(y => pathAt(paths, 32, y)));
-    expect(lowest).toBeLessThan(0);
+  it('joins lines that cross or meet, whatever their color', () => {
+    for (const [tone, other] of [[0.5, 0.33], [0.75, 1]]) {
+      const field = buildRoadField([
+        road([[0, 32], [63, 32]], 8, { priority: 9, tone }), road([[32, 0], [32, 32]], 4, { tone: other }),
+      ], BOUNDS, SIZE);
+      for (let y = 10; y <= 32; y++) {
+        expect(Math.max(distanceAt(field, 32, y), pathAt(field, 32, y))).toBeGreaterThan(0.5);
+      }
+    }
   });
 
-  it('closes a gap too narrow to store between two paths, but not a wider one', () => {
-    const paths = (gap: number): Uint8Array => buildRoadField([
-      road([[0, 20], [63, 23]], 4, { tone: 0.75 }),
-      road([[0, 24 + gap], [63, 27 + gap]], 4, { tone: 0.75 }),
+  it('keeps paths side by side apart all along, or joins them if they almost touch', () => {
+    /** The lowest point between two paths, all along them. */
+    const readGap = (gap: number): number[] => {
+      const field = buildRoadField([
+        road([[0, 20], [63, 27]], 4, { tone: 0.75, priority: 2 }),
+        road([[0, 24 + gap], [63, 31 + gap]], 4, { tone: 0.75 }),
+      ], BOUNDS, SIZE);
+      return Array.from({ length: 58 }, (_, i) => {
+        const from = Math.ceil(20 + (7 * (i + 3)) / 63);
+        return Math.min(...Array.from({ length: 4 }, (__, k) => pathAt(field, i + 3, from + k)));
+      });
+    };
+    expect(Math.max(...readGap(1.1))).toBeLessThan(0);
+    expect(Math.max(...readGap(3))).toBeLessThan(-0.9);
+    expect(Math.min(...readGap(0.3))).toBeGreaterThan(0.1);
+  });
+
+  it('leaves the edge of a path alone where the next one is far or continues it', () => {
+    const bent = [[0, 20], [20, 22], [40, 26], [63, 32]];
+    const whole = buildRoadField([road(bent, 4, { tone: 0.75 })], BOUNDS, SIZE);
+    const pieces = buildRoadField([
+      ...bent.slice(1).map((point, i) => road([bent[i], point], 4, { tone: 0.75 })),
+      road([[0, 50], [63, 60]], 4, { tone: 0.75 }),
     ], BOUNDS, SIZE);
-    for (let x = 2; x < 62; x++) {
-      const from = 20 + (3 * x) / 63;
-      const inGap = (gap: number): number => pathAt(paths(gap), x, Math.round(from + 2 + gap / 2));
-      expect(inGap(0.6)).toBeGreaterThan(0);
-      expect(inGap(4)).toBeLessThan(-1);
+    for (let y = 0; y < 34; y++) {
+      for (let x = 0; x < SIZE; x++) expect(pathAt(pieces, x, y)).toBe(pathAt(whole, x, y));
     }
   });
 
@@ -181,12 +197,11 @@ describe('road styles', () => {
     expect(getRoadStyle({ subtype: 'road', class: 'primary', level_rules: 'not json' })).not.toBeNull();
   });
 
-  it('collects runways and weirs along with roads, but not other infrastructure', () => {
+  it('collects runways along with roads, but not other infrastructure', () => {
     const coordinates = [[0, 0], [1, 1]];
     const lines = collectRoadLines(
       [
         { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'airport', class: 'runway' }, coordinates },
-        { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'water', class: 'weir' }, coordinates },
         { type: 'LineString', layer: 'infrastructure', properties: { subtype: 'pier', class: 'pier' }, coordinates },
       ],
       [
@@ -194,7 +209,7 @@ describe('road styles', () => {
         { type: 'Point', layer: 'connector', properties: {}, coordinates: [0, 0] },
       ]
     );
-    expect(lines.map(l => l.lines.length)).toEqual([2, 1, 1]);
+    expect(lines.map(l => l.lines.length)).toEqual([2, 1]);
   });
 
   it('draws runways wider and lighter than taxiways', () => {

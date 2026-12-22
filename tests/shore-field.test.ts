@@ -91,11 +91,11 @@ describe('shore field', () => {
     expect(build([wide], 13)(30, 32)).toBeCloseTo(-ROAD_FIELD_OUTSIDE, 1);
   });
 
-  it('stops a river line at a pier or weir', () => {
+  it('stops a river line at a pier', () => {
     const line = {
       layer: 'water', type: 'LineString', properties: { class: 'river' }, coordinates: [[-5, 32], [70, 32]].map(toLngLat),
     } as unknown as ParsedFeature;
-    const at = build([line, river(box(-20, 20, 90, 44)), area('infrastructure', 'weir', box(28, 10, 36, 50))]);
+    const at = build([line, river(box(-20, 20, 90, 44)), area('infrastructure', 'pier', box(28, 10, 36, 50))]);
     expect(at(32, 32)).toBeCloseTo(-ROAD_FIELD_OUTSIDE, 1);
     expect(at(10, 32)).toBeCloseTo(DEEP, 1);
   });

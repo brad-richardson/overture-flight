@@ -118,7 +118,6 @@ const SURFACES: Record<string, Surface> = {
 const INFRASTRUCTURE: Record<string, Surface> = {
   breakwater: { color: 0xa39f96, rank: 0 },
   quay: { color: 0xb3aea2, rank: 0 },
-  weir: { color: 0xcdd0d2, rank: 0 }, // White water
   pier: { color: 0xbcae95, rank: 1 },
   bridge: { color: 0xb3aea4, rank: 1 },
   parking: { color: 0x84868a, rank: 2 },

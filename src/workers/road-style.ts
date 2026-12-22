@@ -66,9 +66,6 @@ const AIRPORT: Record<string, RoadStyle> = {
   taxilane: { width: 14, tone: 0.31, priority: 17 },
 };
 
-/** White water, about as pale as concrete. */
-const WEIR: RoadStyle = { width: 3, tone: 0.5, priority: 0 };
-
 /** Airport classes drawn as lines. */
 export const AIRPORT_LINE_CLASSES: readonly string[] = Object.keys(AIRPORT);
 
@@ -129,7 +126,7 @@ export function getAirportLineStyle(featureClass: string): RoadStyle | null {
   return Object.hasOwn(AIRPORT, featureClass) ? AIRPORT[featureClass] : null;
 }
 
-/** Collect every visible road, railway, runway and weir in the tile. */
+/** Collect every visible road, railway and runway in the tile. */
 export function collectRoadLines(
   baseFeatures: readonly ParsedFeature[],
   transportFeatures: readonly ParsedFeature[]
@@ -147,11 +144,9 @@ export function collectRoadLines(
     if (feature.layer === 'segment' && isLine(feature)) add(feature, getRoadStyle(feature.properties));
   }
   for (const feature of baseFeatures) {
-    if (feature.layer !== 'infrastructure' || !isLine(feature)) continue;
-    if (feature.properties.subtype === 'airport') {
+    if (feature.layer === 'infrastructure' && isLine(feature)
+      && feature.properties.subtype === 'airport') {
       add(feature, getAirportLineStyle(String(feature.properties.class ?? '')));
-    } else if (feature.properties.class === 'weir') {
-      add(feature, WEIR);
     }
   }
   return roads;
