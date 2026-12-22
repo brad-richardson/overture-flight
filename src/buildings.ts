@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { geoToWorld, getScene, getSceneOriginForWorker, refreshSunShadow } from './scene.js';
 import { loadBuildingTile, tileToWorldBounds } from './tile-manager.js';
-import { ELEVATION, IS_MOBILE, ROADS_3D, WORKERS } from './constants.js';
+import { ELEVATION, IS_MOBILE, WORKERS } from './constants.js';
 import { isBridgeMasonry } from './building-style.js';
+import { has3dBridges } from './road-detail.js';
 import {
   isUndergroundBuilding,
   isBuildingFeature,
@@ -253,7 +254,7 @@ async function createBuildingsForTileInner(
         for (const f of features) {
           if (!isBuildingFeature(f)) continue;
           if (isUndergroundBuilding(f)) continue;
-          if (ROADS_3D.BRIDGES && isBridgeMasonry(f.properties)) continue;
+          if (has3dBridges() && isBridgeMasonry(f.properties)) continue;
 
           workerFeatures.push({
             type: f.type as 'Polygon' | 'MultiPolygon',

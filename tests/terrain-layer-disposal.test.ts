@@ -11,6 +11,8 @@ const state = vi.hoisted(() => ({
   failElevation: false,
   roads: async (): Promise<unknown> => null,
   semaphore: null as unknown,
+  /** For each painted tile, whether its bridges were left out. */
+  omitted: [] as boolean[],
 }));
 
 vi.mock('../src/scene.js', async () => {
@@ -83,7 +85,10 @@ vi.mock('../src/ground-texture/terrain-quad.js', async () => {
 
 vi.mock('../src/workers/index.js', () => ({
   getFullPipelineWorkerPool: () => ({
-    renderTile: async () => ({ bitmap: { close: vi.fn() } }),
+    renderTile: async (...args: unknown[]) => {
+      state.omitted.push(args[args.length - 1] === true);
+      return { bitmap: { close: vi.fn() } };
+    },
     buildRoads: () => state.roads(),
   }),
 }));
@@ -126,6 +131,7 @@ vi.mock('../src/profiling/tile-profiler.js', () => ({
   recordCacheMiss: vi.fn(),
 }));
 
+import { setRoadDetail } from '../src/road-detail.js';
 import { getScene } from '../src/scene.js';
 import {
   clearAllGroundTiles,
@@ -146,6 +152,8 @@ beforeEach(() => {
   state.failElevation = false;
   state.roads = async () => null;
   state.semaphore = null;
+  state.omitted.length = 0;
+  setRoadDetail('raised');
 });
 
 afterEach(() => {
@@ -363,6 +371,24 @@ describe('3D roads of a core tile', () => {
     expect(hasExpandedTile(30, 31, 14)).toBe(true);
     expect(await createGroundForTile(60, 61, 14)).not.toBeNull();
     clearAllGroundTiles();
+  });
+
+  it('are not built at all where bridges are painted', async () => {
+    const buildRoads = vi.fn(async () => roads);
+    state.roads = buildRoads;
+    const raised = await createGroundForTile(40, 41, 14);
+    await vi.waitFor(() => expect(roadsOf(raised!)).toBeDefined());
+    removeGroundGroup(raised!);
+    expect(buildRoads).toHaveBeenCalledOnce();
+    expect(state.omitted).toEqual([true]);
+
+    // The picture without bridges is still cached, but must not be used here.
+    setRoadDetail('flat');
+    const group = await createGroundForTile(40, 41, 14);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(roadsOf(group!)).toBeUndefined();
+    expect(buildRoads).toHaveBeenCalledOnce();
+    expect(state.omitted).toEqual([true, false]);
   });
 
   it('are freed with the tile, while their shared material stays', async () => {

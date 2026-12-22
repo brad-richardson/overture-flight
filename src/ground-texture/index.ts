@@ -28,7 +28,6 @@ export {
   getExpandedCacheStats,
 } from './expanded-ground-layer.js';
 
-export { setStreetsRaised } from './road-layer.js';
 export { TileTextureCache, getTextureCache, initTextureCache } from './tile-texture-cache.js';
 export { TerrainQuad } from './terrain-quad.js';
 

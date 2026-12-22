@@ -7,7 +7,8 @@ import { applyTileElevation } from './tile-elevation.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getScene, refreshSunShadow } from '../scene.js';
 import { decompressBytes } from '../compress-bytes.js';
-import { GROUND_TEXTURE, ROADS_3D } from '../constants.js';
+import { GROUND_TEXTURE } from '../constants.js';
+import { has3dBridges } from '../road-detail.js';
 import { getOvertureSources } from '../overture-sources.js';
 import { registerTileForLazyPicking, unregisterTileForLazyPicking } from '../feature-picker.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -87,11 +88,13 @@ export async function createGroundForTile(
   // Use semaphore to limit concurrent tile processing (maintains 60fps)
   // Z14 ground tiles have highest priority
   const semaphore = getTileSemaphore();
-  const create = (): Promise<THREE.Group | null> => createGroundForTileInner(tileX, tileY, tileZ, key);
+  const bridgesIn3d = has3dBridges();
+  const create = (): Promise<THREE.Group | null> =>
+    createGroundForTileInner(tileX, tileY, tileZ, key, bridgesIn3d);
   try {
     const group = await (semaphore ? semaphore.run(create, TilePriority.Z14_GROUND) : create());
     // Waiting for bridges must not hold up other tiles, so it happens out here.
-    return group && await showGroundTile(group, tileX, tileY, tileZ, key);
+    return group && await showGroundTile(group, tileX, tileY, tileZ, key, bridgesIn3d);
   } finally {
     loadingTiles.delete(key);
   }
@@ -106,10 +109,11 @@ async function showGroundTile(
   tileX: number,
   tileY: number,
   tileZ: number,
-  key: string
+  key: string,
+  bridgesIn3d: boolean
 ): Promise<THREE.Group | null> {
   const isCurrent = (): boolean => activeTiles.get(key)?.group === group;
-  if (ROADS_3D.BRIDGES && isCurrent()) {
+  if (bridgesIn3d && isCurrent()) {
     const roads = addRoadsToTile(group, tileX, tileY, tileZ, isCurrent);
     // This ground has no bridges painted on. If a far tile already shows them,
     // keep that until the 3D ones are ready. Otherwise they arrive a little
@@ -137,7 +141,8 @@ async function createGroundForTileInner(
   tileX: number,
   tileY: number,
   tileZ: number,
-  key: string
+  key: string,
+  bridgesIn3d: boolean
 ): Promise<THREE.Group | null> {
   // Start profiling this tile
   profiler.startTile(key);
@@ -155,12 +160,13 @@ async function createGroundForTileInner(
     roadFieldSize: GROUND_TEXTURE.ROAD_FIELD_SIZE,
     includeNeighbors: !GROUND_TEXTURE.SKIP_NEIGHBOR_TILES,
     includeTransportation: true,
-    omitBridges: ROADS_3D.BRIDGES,
+    omitBridges: bridgesIn3d,
     renderVersion: GROUND_TEXTURE_RENDER_VERSION,
   });
 
   // Try to get texture from in-memory cache first
-  let texture = cache.get(key);
+  const textureKey = bridgesIn3d ? key : `${key}-bridges`;
+  let texture = cache.get(textureKey);
 
   // If not in memory, try IndexedDB persistent cache
   if (!texture && isTextureCacheEnabled()) {
@@ -175,7 +181,7 @@ async function createGroundForTileInner(
         texture = createGroundTexture({ bitmap, roads }, bounds);
 
         // Store in memory cache for faster subsequent access
-        cache.set(key, texture, bounds);
+        cache.set(textureKey, texture, bounds);
       }
     } catch (error) {
       // IndexedDB errors shouldn't block rendering
@@ -209,7 +215,7 @@ async function createGroundForTileInner(
       true, // includeTransportation
       isTextureCacheEnabled(),
       GROUND_TEXTURE.ROAD_FIELD_SIZE,
-      ROADS_3D.BRIDGES
+      bridgesIn3d
     );
     if (result.blob && result.roadsBlob) {
       void cacheTexture(key, result.blob, result.roadsBlob, bounds, persistentCacheNamespace);
@@ -218,7 +224,7 @@ async function createGroundForTileInner(
     texture = createGroundTexture(result, bounds);
     profiler.endPhase(key, 'fullPipeline');
 
-    cache.set(key, texture, bounds);
+    cache.set(textureKey, texture, bounds);
   }
 
   // Create terrain-following quad
@@ -239,7 +245,7 @@ async function createGroundForTileInner(
     quad.setTexture(texture);
 
     // Mark texture as in-use so it won't be evicted while bound to this tile
-    cache.markInUse(key);
+    cache.markInUse(textureKey);
 
     const mesh = quad.getMesh();
 
@@ -256,6 +262,7 @@ async function createGroundForTileInner(
       y: tileY,
       z: tileZ,
       key,
+      textureKey,
     });
     quadTransferredToActiveTile = true;
 
@@ -282,7 +289,7 @@ export function removeGroundGroup(group: THREE.Group): void {
   if (tileData) {
     // Unmark texture as in-use so it can be evicted if needed
     const cache = getCache();
-    cache.unmarkInUse(key);
+    cache.unmarkInUse(tileData.textureKey);
 
     // Unregister from lazy feature picking
     unregisterTileForLazyPicking(key);
@@ -338,7 +345,7 @@ export function clearAllGroundTiles(): void {
 
   for (const [key, tileData] of activeTiles) {
     // Mirror removeGroundGroup's non-render state cleanup for bulk removal.
-    cache?.unmarkInUse(key);
+    cache?.unmarkInUse(tileData.textureKey);
     unregisterTileForLazyPicking(key);
     demoteFromCore(tileData.x, tileData.y, tileData.z);
 

@@ -1,9 +1,10 @@
 /** Raised roads and bridges of the core ground tiles. */
 
 import * as THREE from 'three';
-import { ELEVATION, GROUND_TEXTURE, ROADS_3D } from '../constants.js';
+import { ELEVATION, GROUND_TEXTURE } from '../constants.js';
 import { getElevationDataForTile } from '../elevation.js';
 import { getOvertureSources } from '../overture-sources.js';
+import { hasRaisedStreets } from '../road-detail.js';
 import {
   geoToWorld, getRendererType, getSceneOriginForWorker, refreshSunShadow,
 } from '../scene.js';
@@ -19,13 +20,6 @@ const MESH_NAME = 'roads-3d';
 
 /** Waits before trying again to build the roads of a tile, in milliseconds. */
 const RETRY_DELAYS = [2000, 8000, 30_000];
-
-let raisesStreets = true;
-
-/** Choose whether tiles that load from now on get raised streets. The URL switch wins. */
-export function setStreetsRaised(raised: boolean): void {
-  raisesStreets = raised;
-}
 
 function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
@@ -95,7 +89,7 @@ async function buildRoadMesh(
     transportationPMTilesUrl: sources.transportation,
     origin,
     grids,
-    raiseAll: ROADS_3D.RAISE_ALL ?? raisesStreets,
+    raiseAll: hasRaisedStreets(),
   });
   if (!data || !isCurrent()) return null;
   const mesh = createRoadMesh(data, material);
