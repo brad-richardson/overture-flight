@@ -7,6 +7,7 @@ const TRIANGLE = () => ({
   colors: new Uint8Array(12),
   uvs: new Float32Array(6),
   indices: new Uint32Array([0, 1, 2]),
+  bounds: { min: [0, 0, 0], max: [0, 0, 0], center: [0, 0, 0], radius: 0 },
 });
 
 vi.mock('../src/scene.js', async () => {
@@ -31,7 +32,7 @@ vi.mock('../src/tile-manager.js', () => ({
 vi.mock('../src/workers/index.js', () => ({
   getBuildingGeometryWorkerPool: () => ({
     isWorkerSupported: async () => true,
-    createBuildingGeometry: async () => ({ geometry: TRIANGLE(), colliders: [] }),
+    createBuildingGeometry: async () => ({ geometry: TRIANGLE(), colliders: null }),
   }),
   getTreeProcessingWorkerPool: () => ({
     processTrees: async () => ({

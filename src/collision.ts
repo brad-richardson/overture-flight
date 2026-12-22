@@ -2,11 +2,10 @@ import { getTerrainHeight } from './elevation.js';
 import { ELEVATION } from './constants.js';
 import { geoToWorld } from './scene.js';
 import type { PlaneState } from './plane.js';
-import type { BuildingColliderBounds } from './workers/types.js';
+import { cellRange, type PackedColliders } from './building-colliders.js';
 
 export const BUILDING_COLLISION_ENABLED = true;
 
-const BUILDING_COLLISION_CELL_SIZE = 250;
 const SEGMENT_EPSILON = 1e-9;
 
 export interface CollisionPoint {
@@ -15,9 +14,19 @@ export interface CollisionPoint {
   z: number;
 }
 
-interface IndexedBuildingCollider extends BuildingColliderBounds {
-  id: number;
-  lastQueryId: number;
+interface Box {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
+/** A building's outline as flattened x/z pairs, standing between two heights. */
+export interface BuildingPrism extends Box {
+  outerRing: ArrayLike<number>;
+  holes: readonly ArrayLike<number>[];
 }
 
 /**
@@ -27,7 +36,6 @@ export interface CollisionResult {
   collided: boolean;
   type?: 'ground' | 'terrain' | 'building';
   height?: number;
-  buildingId?: number;
 }
 
 /**
@@ -37,7 +45,7 @@ export interface CollisionResult {
 export function segmentIntersectsAABB(
   start: CollisionPoint,
   end: CollisionPoint,
-  bounds: BuildingColliderBounds
+  bounds: Box
 ): boolean {
   let tMin = 0;
   let tMax = 1;
@@ -116,7 +124,7 @@ function pointOnHorizontalSegment(
 }
 
 /** 0 = outside, 1 = inside, 2 = on a wall/edge. */
-function classifyPointInRing(point: HorizontalPoint, ring: readonly number[]): 0 | 1 | 2 {
+function classifyPointInRing(point: HorizontalPoint, ring: ArrayLike<number>): 0 | 1 | 2 {
   const vertexCount = Math.floor(ring.length / 2);
   if (vertexCount < 3) return 0;
 
@@ -141,7 +149,7 @@ function classifyPointInRing(point: HorizontalPoint, ring: readonly number[]): 0
 
 function pointInBuildingFootprint(
   point: HorizontalPoint,
-  collider: BuildingColliderBounds
+  collider: BuildingPrism
 ): boolean {
   const outerClassification = classifyPointInRing(point, collider.outerRing);
   if (outerClassification === 0) return false;
@@ -190,7 +198,7 @@ function horizontalSegmentsIntersect(
 function horizontalSegmentIntersectsRing(
   start: HorizontalPoint,
   end: HorizontalPoint,
-  ring: readonly number[]
+  ring: ArrayLike<number>
 ): boolean {
   const vertexCount = Math.floor(ring.length / 2);
   if (vertexCount < 3) return false;
@@ -228,7 +236,7 @@ function getVerticalSlabInterval(
 export function segmentIntersectsBuilding(
   start: CollisionPoint,
   end: CollisionPoint,
-  collider: BuildingColliderBounds
+  collider: BuildingPrism
 ): boolean {
   if (!segmentIntersectsAABB(start, end, collider)) return false;
 
@@ -263,13 +271,13 @@ export function segmentIntersectsBuilding(
 /**
  * How far along the segment it first meets a building's walls, roof or underside,
  * from 0 at the start to 1 at the end. Null when it misses.
+ * The segment must cross its box.
  */
 function findBuildingEntry(
   start: CollisionPoint,
   end: CollisionPoint,
-  collider: BuildingColliderBounds
+  collider: BuildingPrism
 ): number | null {
-  if (!segmentIntersectsAABB(start, end, collider)) return null;
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const dz = end.z - start.z;
@@ -302,145 +310,94 @@ function findBuildingEntry(
   return nearest <= 1 ? nearest : null;
 }
 
-/** Lifecycle-aware spatial hash of loaded building bounds. */
-class BuildingSpatialIndex {
-  private readonly cells = new Map<string, Set<number>>();
-  private readonly colliders = new Map<number, IndexedBuildingCollider>();
-  private readonly tileColliderIds = new Map<string, Set<number>>();
-  private nextColliderId = 1;
-  private nextQueryId = 1;
+const boxScratch: Box = { minX: 0, minY: 0, minZ: 0, maxX: 0, maxY: 0, maxZ: 0 };
 
-  registerTile(tileKey: string, bounds: readonly BuildingColliderBounds[]): void {
-    this.removeTile(tileKey);
-    if (bounds.length === 0) return;
-
-    const tileIds = new Set<number>();
-    for (const colliderBounds of bounds) {
-      const collider: IndexedBuildingCollider = {
-        ...colliderBounds,
-        id: this.nextColliderId++,
-        lastQueryId: 0,
-      };
-      this.colliders.set(collider.id, collider);
-      tileIds.add(collider.id);
-
-      this.forEachCell(collider, (cellKey) => {
-        let cell = this.cells.get(cellKey);
-        if (!cell) {
-          cell = new Set<number>();
-          this.cells.set(cellKey, cell);
-        }
-        cell.add(collider.id);
-      });
-    }
-
-    this.tileColliderIds.set(tileKey, tileIds);
-  }
-
-  removeTile(tileKey: string): void {
-    const tileIds = this.tileColliderIds.get(tileKey);
-    if (!tileIds) return;
-
-    for (const colliderId of tileIds) {
-      const collider = this.colliders.get(colliderId);
-      if (!collider) continue;
-
-      this.forEachCell(collider, (cellKey) => {
-        const cell = this.cells.get(cellKey);
-        if (!cell) return;
-        cell.delete(colliderId);
-        if (cell.size === 0) this.cells.delete(cellKey);
-      });
-      this.colliders.delete(colliderId);
-    }
-
-    this.tileColliderIds.delete(tileKey);
-  }
-
-  clear(): void {
-    this.cells.clear();
-    this.colliders.clear();
-    this.tileColliderIds.clear();
-    this.nextQueryId = 1;
-  }
-
-  findIntersection(start: CollisionPoint, end: CollisionPoint): IndexedBuildingCollider | null {
-    const minCellX = Math.floor(Math.min(start.x, end.x) / BUILDING_COLLISION_CELL_SIZE);
-    const maxCellX = Math.floor(Math.max(start.x, end.x) / BUILDING_COLLISION_CELL_SIZE);
-    const minCellZ = Math.floor(Math.min(start.z, end.z) / BUILDING_COLLISION_CELL_SIZE);
-    const maxCellZ = Math.floor(Math.max(start.z, end.z) / BUILDING_COLLISION_CELL_SIZE);
-    if (this.nextQueryId >= Number.MAX_SAFE_INTEGER) {
-      for (const collider of this.colliders.values()) collider.lastQueryId = 0;
-      this.nextQueryId = 1;
-    }
-    const queryId = this.nextQueryId++;
-
-    for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
-      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
-        const cell = this.cells.get(`${cellX},${cellZ}`);
-        if (!cell) continue;
-
-        for (const colliderId of cell) {
-          const collider = this.colliders.get(colliderId);
-          if (!collider || collider.lastQueryId === queryId) continue;
-          collider.lastQueryId = queryId;
-          if (segmentIntersectsBuilding(start, end, collider)) {
-            return collider;
-          }
-        }
-      }
-    }
-
-    return null;
-  }
-
-  /** Checks every building, which is fine for a click but not for every frame. */
-  findNearestEntry(start: CollisionPoint, end: CollisionPoint): number | null {
-    let nearest: number | null = null;
-    for (const collider of this.colliders.values()) {
-      const entry = findBuildingEntry(start, end, collider);
-      if (entry !== null && (nearest === null || entry < nearest)) nearest = entry;
-    }
-    return nearest;
-  }
-
-  private forEachCell(
-    bounds: Pick<BuildingColliderBounds, 'minX' | 'maxX' | 'minZ' | 'maxZ'>,
-    callback: (cellKey: string) => void
-  ): void {
-    const minCellX = Math.floor(bounds.minX / BUILDING_COLLISION_CELL_SIZE);
-    const maxCellX = Math.floor(bounds.maxX / BUILDING_COLLISION_CELL_SIZE);
-    const minCellZ = Math.floor(bounds.minZ / BUILDING_COLLISION_CELL_SIZE);
-    const maxCellZ = Math.floor(bounds.maxZ / BUILDING_COLLISION_CELL_SIZE);
-
-    for (let cellX = minCellX; cellX <= maxCellX; cellX++) {
-      for (let cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
-        callback(`${cellX},${cellZ}`);
-      }
-    }
-  }
+/** Only good until the next call, so that checking every frame creates no garbage. */
+function readBox({ bounds }: PackedColliders, building: number): Box {
+  const i = building * 6;
+  boxScratch.minX = bounds[i];
+  boxScratch.minY = bounds[i + 1];
+  boxScratch.minZ = bounds[i + 2];
+  boxScratch.maxX = bounds[i + 3];
+  boxScratch.maxY = bounds[i + 4];
+  boxScratch.maxZ = bounds[i + 5];
+  return boxScratch;
 }
 
-const buildingSpatialIndex = new BuildingSpatialIndex();
+function readPrism(tile: PackedColliders, building: number): BuildingPrism {
+  const { points, ringStarts, buildingRings } = tile;
+  const rings: Float64Array[] = [];
+  for (let ring = buildingRings[building]; ring < buildingRings[building + 1]; ring++) {
+    rings.push(points.subarray(ringStarts[ring], ringStarts[ring + 1]));
+  }
+  const [outerRing, ...holes] = rings;
+  return { ...readBox(tile, building), outerRing, holes };
+}
+
+/** The buildings of every loaded tile, in the order the tiles arrived. */
+const buildingTiles = new Map<string, PackedColliders>();
+
+/** The first building found on the segment, which need not be the nearest. */
+function findIntersection(start: CollisionPoint, end: CollisionPoint): Box | null {
+  const range = cellRange({
+    minX: Math.min(start.x, end.x),
+    minZ: Math.min(start.z, end.z),
+    maxX: Math.max(start.x, end.x),
+    maxZ: Math.max(start.z, end.z),
+  });
+
+  for (let cellX = range.minX; cellX <= range.maxX; cellX++) {
+    for (let cellZ = range.minZ; cellZ <= range.maxZ; cellZ++) {
+      for (const tile of buildingTiles.values()) {
+        const column = cellX - tile.grid.minX;
+        const row = cellZ - tile.grid.minZ;
+        if (column < 0 || row < 0 || column >= tile.grid.columns || row >= tile.grid.rows) continue;
+
+        const cell = row * tile.grid.columns + column;
+        for (let i = tile.cellStarts[cell]; i < tile.cellStarts[cell + 1]; i++) {
+          const building = tile.cellBuildings[i];
+          if (!segmentIntersectsAABB(start, end, readBox(tile, building))) continue;
+          const prism = readPrism(tile, building);
+          if (segmentIntersectsBuilding(start, end, prism)) return prism;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/** Checks every building, which is fine for a click but not for every frame. */
+function findNearestEntry(start: CollisionPoint, end: CollisionPoint): number | null {
+  let nearest: number | null = null;
+  for (const tile of buildingTiles.values()) {
+    const count = tile.bounds.length / 6;
+    for (let building = 0; building < count; building++) {
+      if (!segmentIntersectsAABB(start, end, readBox(tile, building))) continue;
+      const entry = findBuildingEntry(start, end, readPrism(tile, building));
+      if (entry !== null && (nearest === null || entry < nearest)) nearest = entry;
+    }
+  }
+  return nearest;
+}
+
 let previousCollisionPosition: CollisionPoint | null = null;
 let buildingCollisionsSuppressedUntilClear = false;
 
-/** Register all rendered building bounds for a loaded tile. */
-export function registerBuildingColliders(
-  tileKey: string,
-  colliders: readonly BuildingColliderBounds[]
-): void {
-  buildingSpatialIndex.registerTile(tileKey, colliders);
+/** Register the buildings of a loaded tile. */
+export function registerBuildingColliders(tileKey: string, colliders: PackedColliders | null): void {
+  buildingTiles.delete(tileKey); // So that a tile loaded again counts as the latest
+  if (colliders) buildingTiles.set(tileKey, colliders);
 }
 
 /** Remove all building bounds owned by an unloaded tile. */
 export function unregisterBuildingColliders(tileKey: string): void {
-  buildingSpatialIndex.removeTile(tileKey);
+  buildingTiles.delete(tileKey);
 }
 
 /** Where a line of sight first meets a loaded building, or null. */
 export function findBuildingInSight(start: CollisionPoint, end: CollisionPoint): CollisionPoint | null {
-  const t = buildingSpatialIndex.findNearestEntry(start, end);
+  const t = findNearestEntry(start, end);
   if (t === null) return null;
   return {
     x: start.x + (end.x - start.x) * t,
@@ -451,7 +408,7 @@ export function findBuildingInSight(start: CollisionPoint, end: CollisionPoint):
 
 /** Clear every loaded building bound, used when replacing the whole local world. */
 export function clearBuildingColliders(): void {
-  buildingSpatialIndex.clear();
+  buildingTiles.clear();
   buildingCollisionsSuppressedUntilClear = false;
 }
 
@@ -505,7 +462,7 @@ export function checkCollisionDetailed(planeState: PlaneState): CollisionResult 
 
   if (BUILDING_COLLISION_ENABLED) {
     if (buildingCollisionsSuppressedUntilClear) {
-      const stillInside = buildingSpatialIndex.findIntersection(
+      const stillInside = findIntersection(
         currentWorldPosition,
         currentWorldPosition
       );
@@ -518,13 +475,12 @@ export function checkCollisionDetailed(planeState: PlaneState): CollisionResult 
       return { collided: false };
     }
 
-    const buildingHit = buildingSpatialIndex.findIntersection(sweepStart, currentWorldPosition);
+    const buildingHit = findIntersection(sweepStart, currentWorldPosition);
     if (buildingHit) {
       return {
         collided: true,
         type: 'building',
         height: buildingHit.maxY,
-        buildingId: buildingHit.id,
       };
     }
   }

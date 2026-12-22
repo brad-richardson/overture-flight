@@ -122,6 +122,9 @@ export function createBuildingMesh(buffers: BuildingGeometryBuffers): THREE.Mesh
   geometry.setAttribute('color', new THREE.BufferAttribute(buffers.colors, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(buffers.indices, 1));
   if (buffers.uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(buffers.uvs, 2));
+  const { min, max, center, radius } = buffers.bounds;
+  geometry.boundingBox = new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...center), radius);
   const mesh = new THREE.Mesh(geometry, getBuildingMaterial());
   // Clicks find buildings by their collision outlines instead
   mesh.raycast = () => {};

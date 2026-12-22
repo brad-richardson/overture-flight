@@ -74,6 +74,7 @@ async function loadFarTile(x: number, y: number, key: string): Promise<void> {
       const result = await getBuildingGeometryWorkerPool().createBuildingGeometry({
         source,
         skylineOnly: true,
+        skipColliders: true,
         origin: getSceneOriginForWorker(),
         tileX: x,
         tileY: y,
