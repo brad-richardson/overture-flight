@@ -12,10 +12,12 @@ const loadBuildingTile = vi.fn(async (_x: number, _y: number, _z: number, _downl
   square('station', { is_underground: true }),
 ]);
 
+const loadBaseTile = vi.fn(async (): Promise<object[]> => []);
+
 vi.mock('../src/scene.js', () => ({}));
 vi.mock('../src/tile-manager.js', () => ({
   loadBuildingTile: (...args: Parameters<typeof loadBuildingTile>) => loadBuildingTile(...args),
-  loadBaseTile: async () => [],
+  loadBaseTile: () => loadBaseTile(),
   loadTransportationTile: async () => [],
   getTileZoom: () => 14,
   lngLatToTile: () => [8192, 8191],
@@ -24,6 +26,7 @@ vi.mock('../src/tile-manager.js', () => ({
 import {
   findFeaturesAtLocation,
   registerBuildingsForPicking,
+  registerTileForLazyPicking,
   setFeaturePickerEnabled,
   unregisterTileForLazyPicking,
 } from '../src/feature-picker.js';
@@ -111,6 +114,31 @@ describe('details of a clicked building', () => {
       expect(idsAtClick()).toEqual(['house']);
     });
 
+    async function loadGroundOnce(): Promise<void> {
+      registerTileForLazyPicking(98, 0, 14, 'ground-14/98/0');
+      await vi.advanceTimersByTimeAsync(0);
+      unregisterTileForLazyPicking('ground-14/98/0');
+    }
+
+    it('keep their longer pause after a tile that was already downloaded', async () => {
+      setFeaturePickerEnabled(true);
+      await loadGroundOnce();
+      loadBaseTile.mockRejectedValue(new Error('429'));
+      await loadGroundOnce();
+      await vi.advanceTimersByTimeAsync(15_000);
+      addTile(); // Handed over, so this says nothing about the servers
+      await vi.advanceTimersByTimeAsync(0);
+      loadBaseTile.mockClear();
+
+      registerTileForLazyPicking(99, 0, 14, 'ground-14/99/0');
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(loadBaseTile).toHaveBeenCalledTimes(1);
+      loadBaseTile.mockResolvedValue([]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(loadBaseTile).toHaveBeenCalledTimes(2);
+      unregisterTileForLazyPicking('ground-14/99/0');
+    });
+
     it('are not asked for again once the tile is gone', async () => {
       loadBuildingTile.mockRejectedValueOnce(new Error('429'));
       setFeaturePickerEnabled(true);
@@ -119,6 +147,36 @@ describe('details of a clicked building', () => {
       unregisterTileForLazyPicking(KEY);
       await vi.advanceTimersByTimeAsync(600_000);
       expect(loadBuildingTile).toHaveBeenCalledTimes(1);
+    });
+
+    it('are asked for less and less often while the servers refuse, whatever else loads', async () => {
+      const keys: string[] = [];
+      setFeaturePickerEnabled(true);
+      await loadGroundOnce(); // So that the first pause is the short one
+      loadBaseTile.mockClear();
+      loadBaseTile.mockRejectedValue(new Error('429'));
+      for (let x = 0; x < 13; x++) {
+        keys.push(`ground-14/${x}/0`);
+        registerTileForLazyPicking(x, 0, 14, `ground-14/${x}/0`);
+      }
+      for (let x = 0; x < 60; x++) {
+        keys.push(`buildings-14/${x}/0`);
+        registerBuildingsForPicking(x, 0, 14, `buildings-14/${x}/0`, DOWNLOADED);
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      // At first and after 15, 45, 105, 225 and 465 seconds
+      expect(loadBaseTile).toHaveBeenCalledTimes(6 * 13);
+
+      // Once all is well again, the next failure starts with a short pause.
+      loadBaseTile.mockResolvedValue([]);
+      await vi.advanceTimersByTimeAsync(240_000);
+      loadBaseTile.mockClear();
+      loadBaseTile.mockRejectedValueOnce(new Error('429'));
+      keys.push('ground-14/99/0');
+      registerTileForLazyPicking(99, 0, 14, 'ground-14/99/0');
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(loadBaseTile).toHaveBeenCalledTimes(2);
+      keys.forEach(unregisterTileForLazyPicking);
     });
   });
 });
