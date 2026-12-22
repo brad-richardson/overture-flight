@@ -55,17 +55,17 @@ describe('road field', () => {
       [40, 40 + gap].map(y => road([[3, y], [60, y + 9]], 1, { tone: 0.9 }));
     const across = [10, 12].map(x => road([[x, 0], [x, 63]], 1, { tone: 0.9 }));
     /** What a worker makes that has made nothing before */
-    const buildFirst = async (size: number): Promise<Uint8Array> => {
+    const buildFirst = async (gap: number, size: number): Promise<Uint8Array> => {
       vi.resetModules();
-      return (await import('../src/workers/road-field.js')).buildRoadField(paths(2.2), BOUNDS, size);
+      return (await import('../src/workers/road-field.js')).buildRoadField(paths(gap), BOUNDS, size);
     };
-    const [expected, large] = [await buildFirst(SIZE), await buildFirst(SIZE * 2)];
+    const [expected, large] = [await buildFirst(2.2, SIZE), await buildFirst(1.6, SIZE * 2)];
     expect(expected).not.toEqual(buildRoadField([paths(2.2)[0]], BOUNDS, SIZE));
 
     for (const [lines, size] of [[paths(3), SIZE / 2], [across, SIZE], [paths(3), SIZE], [paths(3), SIZE * 2]] as const) {
       buildRoadField(lines, BOUNDS, size);
       expect(buildRoadField(paths(2.2), BOUNDS, SIZE)).toEqual(expected);
-      expect(buildRoadField(paths(2.2), BOUNDS, SIZE * 2)).toEqual(large);
+      expect(buildRoadField(paths(1.6), BOUNDS, SIZE * 2)).toEqual(large);
     }
   });
 
