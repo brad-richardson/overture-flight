@@ -14,6 +14,8 @@ vi.mock('../src/scene.js', async () => {
   const scene = new THREE.Scene();
   return {
     getScene: () => scene,
+    getCamera: () => null,
+    getRendererType: () => 'webgpu',
     getSceneOriginForWorker: () => ({ lng: 0, lat: 0 }),
     geoToWorld: (lng: number, lat: number, alt: number) => ({ x: lng, y: alt, z: -lat }),
     refreshSunShadow: () => {},
