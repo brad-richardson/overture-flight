@@ -332,7 +332,8 @@ export function parseMVT(
 
 /**
  * Parse MVT data asynchronously using web worker (if enabled)
- * Falls back to synchronous parsing on main thread if workers disabled
+ * Falls back to synchronous parsing on main thread if workers disabled.
+ * Rejects when the tile can't be read, so that it doesn't look like an empty one.
  *
  * @param data - MVT tile ArrayBuffer (NOTE: this buffer is transferred to worker and becomes unusable)
  * @param tileX - Tile X coordinate
@@ -376,18 +377,16 @@ export async function parseMVTAsync(
 
     return features;
   } catch (error) {
-    // Fall back to synchronous parsing if worker fails
-    console.warn(`MVT worker parsing failed for ${tileKey}, falling back to main thread:`, error);
-    // Note: data may be transferred and unusable, so we can't fall back
-    // Return empty array to prevent errors
-    return [];
+    // The data may have gone to the worker, so there is nothing left to parse here.
+    throw new Error(`Could not parse tile ${tileKey}`, { cause: error });
   }
 }
 
 /**
  * Get tile data from PMTiles source with retry logic
  * Uses priority-based fetch queue to prevent request flooding
- * Returns ArrayBuffer and optionally records network timing for profiling
+ * Returns ArrayBuffer and optionally records network timing for profiling.
+ * Null means the source has nothing there. Rejects when the download failed.
  */
 async function getTileData(
   pmtiles: PMTiles | null,
@@ -434,7 +433,7 @@ async function getTileData(
       if (Math.random() < 0.1) {
         console.warn(`PMTiles tile ${z}/${x}/${y} failed after retries:`, (e as Error).message);
       }
-      return null;
+      throw e;
     }
   };
 
@@ -446,15 +445,12 @@ async function getTileData(
 
 const buildingDownloads = new Map<string, { promise: Promise<ArrayBuffer | null>; priority: TilePriority }>();
 
-/**
- * Download the source tile that holds a tile's buildings, without reading it.
- * Several callers can get the same data, so it must not be transferred away.
- */
-export async function loadBuildingTileSource(
+/** Like loadBuildingTileSource, but rejects when the download failed. */
+async function downloadBuildingTile(
   x: number,
   y: number,
-  zoom: number = TILE_ZOOM,
-  priority: TilePriority = TilePriority.BUILDINGS
+  zoom: number,
+  priority: TilePriority
 ): Promise<BuildingTileSource | null> {
   if (!buildingsPMTiles || buildingsMaxZoom === null) return null;
 
@@ -476,22 +472,36 @@ export async function loadBuildingTileSource(
 }
 
 /**
+ * Download the source tile that holds a tile's buildings, without reading it.
+ * Several callers can get the same data, so it must not be transferred away.
+ * Null when there is nothing there, or when the download failed.
+ */
+export async function loadBuildingTileSource(
+  x: number,
+  y: number,
+  zoom: number = TILE_ZOOM,
+  priority: TilePriority = TilePriority.BUILDINGS
+): Promise<BuildingTileSource | null> {
+  return downloadBuildingTile(x, y, zoom, priority).catch(() => null);
+}
+
+/**
  * Load building features for a tile, to look up what was clicked.
- * Loads both 'building' and 'building_part' layers from the PMTiles
+ * Loads both 'building' and 'building_part' layers from the PMTiles.
+ * Rejects when the tile can't be downloaded or read.
+ * @param downloaded - The tile's data, if the caller still has it
  */
 export async function loadBuildingTile(
   x: number,
   y: number,
-  zoom: number = TILE_ZOOM
+  zoom: number = TILE_ZOOM,
+  downloaded?: BuildingTileSource
 ): Promise<ParsedFeature[]> {
-  if (buildingsMaxZoom === null) return [];
-
-  const { z } = mapTileToSourceZoom(x, y, zoom, buildingsMaxZoom);
-  const source = await loadBuildingTileSource(x, y, zoom);
+  const source = downloaded ?? await downloadBuildingTile(x, y, zoom, TilePriority.BUILDINGS);
   if (!source) return [];
   // Parsing takes the buffer away, and a tile being built may still need it.
   const features = await parseMVTAsync(source.data.slice(0), source.x, source.y, source.z, null);
-  return z < zoom
+  return source.z < zoom
     ? features.filter(feature => buildingFeatureBelongsToTile(feature, x, y, zoom))
     : features;
 }
@@ -556,13 +566,14 @@ export async function loadBaseTile(
 
   // Store in deduplication cache and clean up when done
   inFlightRequests.set(dedupeKey, { promise: loadPromise, priority });
-  loadPromise.finally(() => {
+  const forget = (): void => {
     // Only delete if this is still our request (higher priority may have replaced it)
     const current = inFlightRequests.get(dedupeKey);
     if (current?.promise === loadPromise) {
       inFlightRequests.delete(dedupeKey);
     }
-  });
+  };
+  loadPromise.then(forget, forget);
 
   return loadPromise;
 }
@@ -614,7 +625,7 @@ export async function loadWaterPolygonsFromLowerZooms(
       features = waterPolygonCache.get(cacheKey)!;
     } else {
       // Fetch and cache
-      const data = await getTileData(basePMTiles, lowerZoom, lowerX, lowerY, priority);
+      const data = await getTileData(basePMTiles, lowerZoom, lowerX, lowerY, priority).catch(() => null);
       if (!data) continue;
 
       const allFeatures = await parseMVTAsync(data, lowerX, lowerY, lowerZoom, 'water');
@@ -736,13 +747,14 @@ export async function loadTransportationTile(
 
   // Store in deduplication cache and clean up when done
   inFlightRequests.set(dedupeKey, { promise: loadPromise, priority });
-  loadPromise.finally(() => {
+  const forget = (): void => {
     // Only delete if this is still our request (higher priority may have replaced it)
     const current = inFlightRequests.get(dedupeKey);
     if (current?.promise === loadPromise) {
       inFlightRequests.delete(dedupeKey);
     }
-  });
+  };
+  loadPromise.then(forget, forget);
 
   return loadPromise;
 }
