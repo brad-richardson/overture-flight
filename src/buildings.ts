@@ -314,9 +314,13 @@ async function createBuildingsForTileInner(
 
 function disposeBuildingGroupResources(group: THREE.Group): void {
   group.traverse((child) => {
-    if (!(child as THREE.Mesh).isMesh) return;
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) return;
 
-    (child as THREE.Mesh).geometry?.dispose();
+    mesh.geometry?.dispose();
+    // The shared material outlives the tile, and three keeps every mesh drawn
+    // with it, vertex arrays included, until the mesh itself is disposed.
+    mesh.dispose();
   });
   group.clear();
 }

@@ -501,6 +501,8 @@ export function removeTreesGroup(group: THREE.Group): void {
       if (mesh.geometry) {
         mesh.geometry.dispose();
       }
+      // Frees the tree positions, and stops the shared materials from keeping the mesh
+      mesh.dispose();
     }
   });
 

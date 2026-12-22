@@ -115,6 +115,7 @@ function removeFarTile(key: string): void {
   if (!mesh) return;
   getScene()?.remove(mesh);
   mesh.geometry.dispose();
+  mesh.dispose(); // Or the shared material keeps its vertex arrays alive
 }
 
 /** Drop everything, because the local origin moved. */
