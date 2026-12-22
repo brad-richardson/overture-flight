@@ -117,9 +117,10 @@ vi.mock('../src/feature-picker.js', () => ({
   unregisterTileForLazyPicking: vi.fn(),
 }));
 
-vi.mock('../src/semaphore.js', () => ({
+vi.mock('../src/semaphore.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/semaphore.js')>(),
   getTileSemaphore: () => state.semaphore,
-  TilePriority: { Z14_GROUND: 0, EXPANDED_TERRAIN: 1 },
+  TilePriority: { Z14_GROUND: 0, BRIDGES: 1, EXPANDED_TERRAIN: 2 },
 }));
 
 vi.mock('../src/profiling/tile-profiler.js', () => ({
@@ -133,6 +134,7 @@ vi.mock('../src/profiling/tile-profiler.js', () => ({
 
 import { setRoadDetail } from '../src/road-detail.js';
 import { getScene } from '../src/scene.js';
+import { PrioritySemaphore } from '../src/semaphore.js';
 import {
   clearAllGroundTiles,
   createGroundForTile,
@@ -257,6 +259,7 @@ describe('3D roads of a core tile', () => {
     lanes: new Int16Array(12),
     marks: new Uint8Array(12),
     indices: new Uint32Array([0, 1, 2]),
+    sphere: { center: [0, 0, 0], radius: 1 },
   };
   const roadsOf = (group: THREE.Group): THREE.Mesh | undefined =>
     group.children.find(child => child.name === 'roads-3d') as THREE.Mesh | undefined;
@@ -371,6 +374,39 @@ describe('3D roads of a core tile', () => {
     expect(hasExpandedTile(30, 31, 14)).toBe(true);
     expect(await createGroundForTile(60, 61, 14)).not.toBeNull();
     clearAllGroundTiles();
+  });
+
+  it('wait for their turn, unless a far tile is kept for them', async () => {
+    const priorities: number[] = [];
+    state.semaphore = {
+      run: (create: () => Promise<unknown>, priority: number) => { priorities.push(priority); return create(); },
+    };
+    state.roads = async () => roads;
+    await createGroundForTile(70, 71, 14);
+    await vi.waitFor(() => expect(priorities).toEqual([0, 1]));
+
+    await createExpandedGroundForTile(80, 81, 14);
+    const awaited = await createGroundForTile(80, 81, 14);
+    expect(roadsOf(awaited!)).toBeDefined();
+    expect(priorities).toEqual([0, 1, 2, 0]);
+  });
+
+  it('leave their place to ground and buildings while a build gets no answer', async () => {
+    vi.useFakeTimers();
+    const places = new PrioritySemaphore(2);
+    state.semaphore = places;
+    const finish: Array<(data: unknown) => void> = [];
+    state.roads = () => new Promise(resolve => { finish.push(resolve); });
+    const groups = await Promise.all([90, 92, 94].map(x => createGroundForTile(x, 91, 14)));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(finish).toHaveLength(2); // Few at a time
+    expect(places.getAvailable()).toBe(2);
+
+    for (let i = 0; i < 3; i++) {
+      finish[i](roads);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(groups.every(group => roadsOf(group!))).toBe(true);
   });
 
   it('are not built at all where bridges are painted', async () => {

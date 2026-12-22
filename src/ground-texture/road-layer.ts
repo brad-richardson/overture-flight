@@ -8,6 +8,7 @@ import { hasRaisedStreets } from '../road-detail.js';
 import {
   geoToWorld, getRendererType, getSceneOriginForWorker, refreshSunShadow,
 } from '../scene.js';
+import { getTileSemaphore, PrioritySemaphore, TilePriority } from '../semaphore.js';
 import { getWrappedTileNeighborhood } from '../tile-coordinates.js';
 import { tileToBounds } from '../tile-manager.js';
 import { getFullPipelineWorkerPool } from '../workers/index.js';
@@ -21,6 +22,9 @@ const MESH_NAME = 'roads-3d';
 /** Waits before trying again to build the roads of a tile, in milliseconds. */
 const RETRY_DELAYS = [2000, 8000, 30_000];
 
+/** Few tiles get their roads at a time, because the same workers paint the ground. */
+const building = new PrioritySemaphore(2);
+
 function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -29,7 +33,7 @@ function createRoadMesh(data: RoadMeshData, material: THREE.Material): THREE.Mes
   geometry.setAttribute('lane', new THREE.BufferAttribute(data.lanes, 4, true));
   geometry.setAttribute('marks', new THREE.BufferAttribute(data.marks, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(data.indices, 1));
-  geometry.computeBoundingSphere();
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...data.sphere.center), data.sphere.radius);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = MESH_NAME;
   mesh.castShadow = true;
@@ -70,7 +74,8 @@ async function buildRoadMesh(
   tileX: number,
   tileY: number,
   tileZ: number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  isUrgent: boolean
 ): Promise<THREE.Mesh | null> {
   const bounds = tileToBounds(tileX, tileY, tileZ);
   const center = geoToWorld((bounds.west + bounds.east) / 2, (bounds.north + bounds.south) / 2, 0);
@@ -80,8 +85,7 @@ async function buildRoadMesh(
     collectGrids(tileX, tileY, tileZ, center),
     getRoadMaterial(getRendererType()),
   ]);
-  if (!isCurrent()) return null;
-  const data = await getFullPipelineWorkerPool().buildRoads({
+  const build = async (): Promise<RoadMeshData | null> => (isCurrent() ? getFullPipelineWorkerPool().buildRoads({
     tileX,
     tileY,
     tileZ,
@@ -90,7 +94,13 @@ async function buildRoadMesh(
     origin,
     grids,
     raiseAll: hasRaisedStreets(),
-  });
+  }) : null);
+  const data = await (isUrgent ? build() : building.run(async () => {
+    // Wait until no ground or buildings are waiting, but leave the place to
+    // them: the downloads of a build can take long.
+    await getTileSemaphore()?.run(async () => {}, TilePriority.BRIDGES);
+    return build();
+  }));
   if (!data || !isCurrent()) return null;
   const mesh = createRoadMesh(data, material);
   mesh.position.set(center.x, 0, center.z);
@@ -102,17 +112,19 @@ async function buildRoadMesh(
  * has no bridges painted on, so a failed build, such as after a lost connection,
  * is tried again a few times.
  * `isCurrent` tells whether the tile is still on screen when they are ready.
+ * Unless they are urgent, the ground and buildings nearby come first.
  */
 export async function addRoadsToTile(
   group: THREE.Group,
   tileX: number,
   tileY: number,
   tileZ: number,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  isUrgent: boolean
 ): Promise<void> {
   for (let attempt = 0; isCurrent(); attempt++) {
     try {
-      const mesh = await buildRoadMesh(tileX, tileY, tileZ, isCurrent);
+      const mesh = await buildRoadMesh(tileX, tileY, tileZ, isCurrent, isUrgent);
       if (mesh) {
         group.add(mesh);
         refreshSunShadow();

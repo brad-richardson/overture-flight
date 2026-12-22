@@ -64,6 +64,8 @@ export interface RoadMeshData {
   /** How strongly lines and kerbs show, and three unused values. */
   marks: Uint8Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
+  /** A sphere around all corners, so that the main thread need not measure them. */
+  sphere: { center: Vec3; radius: number };
 }
 
 /** RoadSurface and the place on ROAD_RAMP in one number from 0 to 1. */
@@ -72,6 +74,24 @@ export const packSurface = (surface: RoadSurface, tone: number): number =>
   (surface + 0.05 + tone * 0.9) / SURFACE_STEPS;
 
 type Vec2 = readonly [number, number];
+type Vec3 = readonly [number, number, number];
+
+/** A sphere around points given as x, y, z after one another. Same as three's own. */
+function getSphere(positions: Float32Array): RoadMeshData['sphere'] {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i++) {
+    min[i % 3] = Math.min(min[i % 3], positions[i]);
+    max[i % 3] = Math.max(max[i % 3], positions[i]);
+  }
+  const center: Vec3 = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  let radius = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    radius = Math.max(radius, Math.hypot(
+      positions[i] - center[0], positions[i + 1] - center[1], positions[i + 2] - center[2]));
+  }
+  return { center, radius };
+}
 
 class MeshBuilder {
   private readonly positions: number[] = [];
@@ -117,12 +137,14 @@ class MeshBuilder {
 
   finish(): RoadMeshData | null {
     if (this.indices.length === 0) return null;
+    const positions = new Float32Array(this.positions);
     return {
-      positions: new Float32Array(this.positions),
+      positions,
       normals: new Int8Array(this.normals.map(Math.round)),
       lanes: new Int16Array(this.lanes.map(Math.round)),
       marks: new Uint8Array(this.marks.map(Math.round)),
       indices: new Uint32Array(this.indices),
+      sphere: getSphere(positions),
     };
   }
 }
