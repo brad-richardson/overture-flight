@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Flight Simulator</title>
+  <style>*{box-sizing:border-box;margin:0;padding:0}body{touch-action:none;-webkit-touch-callout:none;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;overflow:hidden}#map{width:100%;height:100%;position:absolute;top:0;left:0}#hud{color:#fff;pointer-events:none;background:#000000b3;border-radius:8px;min-width:150px;padding:15px;font-size:14px;position:absolute;top:20px;left:20px}#hud .stat{margin-bottom:8px}#hud .label{color:#888;font-size:12px}#hud .value{font-size:18px;font-weight:700}#globe-btn{cursor:pointer;background:#000000b3;border:none;border-radius:50%;justify-content:center;align-items:center;width:48px;height:48px;transition:background .2s,transform .2s;display:flex;position:absolute;top:20px;right:20px}#globe-btn:hover{background:#3b82f6cc;transform:scale(1.05)}#globe-btn[aria-disabled=true]{cursor:wait;opacity:.65;transform:none}#globe-btn svg{fill:#fff;width:28px;height:28px}#minimap-modal{z-index:2000;background:#0009;width:100%;height:100%;display:none;position:fixed;top:0;left:0}#minimap-modal.minimap-modal-open{justify-content:center;align-items:center;display:flex}#minimap-container{background:#14141ef2;border-radius:12px;flex-direction:column;width:80%;max-width:800px;height:70%;max-height:600px;display:flex;overflow:hidden;box-shadow:0 8px 32px #00000080}#minimap-header{background:#0006;border-bottom:1px solid #ffffff1a;justify-content:space-between;align-items:center;padding:12px 16px;display:flex}#minimap-header h2{color:#fff;margin:0;font-size:16px;font-weight:600}#minimap-controls{flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:12px;display:flex}#minimap-search-container{gap:8px;display:flex}#minimap-search{color:#fff;background:#ffffff1a;border:1px solid #fff3;border-radius:6px;width:150px;padding:8px 12px;font-size:14px}#minimap-search::placeholder{color:#ffffff80}#minimap-search-btn,#minimap-random-btn{color:#fff;cursor:pointer;background:#3b82f6;border:none;border-radius:6px;padding:8px 16px;font-size:14px;transition:background .2s}#minimap-search-btn:hover,#minimap-random-btn:hover{background:#2563eb}#minimap-lock-btn{color:#fff;cursor:pointer;background:#22c55e4d;border:1px solid #fff3;border-radius:6px;align-items:center;gap:6px;padding:8px 12px;font-size:13px;transition:background .2s,border-color .2s;display:flex}#minimap-lock-btn.unlocked{background:#ef44444d;border-color:#ef444480}#minimap-lock-btn svg{fill:currentColor;width:16px;height:16px}#minimap-close-btn{color:#fff;cursor:pointer;background:#ffffff1a;border:none;border-radius:6px;justify-content:center;align-items:center;width:32px;height:32px;font-size:18px;transition:background .2s;display:flex}#minimap-close-btn:hover{background:#ef444499}#minimap-map{flex:1;position:relative}#minimap-footer{color:#ffffffb3;background:#0006;border-top:1px solid #ffffff1a;justify-content:space-between;align-items:center;padding:10px 16px;font-size:12px;display:flex}#minimap-coords{font-family:monospace}#minimap-hint{color:#ffffff80}.toggle-label{cursor:pointer;color:#ffffffb3;align-items:center;gap:6px;font-size:12px;display:flex}.toggle-label input[type=checkbox]{cursor:pointer;accent-color:#3b82f6;width:16px;height:16px}.toggle-text{-webkit-user-select:none;user-select:none}#minimap-attribution{color:#fff6;font-size:10px}#minimap-attribution a{color:#ffffff80;text-decoration:none}#minimap-attribution a:hover{color:#fffc;text-decoration:underline}.minimap-plane-marker{width:24px;height:24px;position:relative}.minimap-plane-rotator{background:#3b82f6;border:2px solid #fff;border-radius:50%;width:100%;height:100%;position:relative;box-shadow:0 2px 8px #0006}.minimap-plane-rotator:after{content:"";border-bottom:10px solid #3b82f6;border-left:6px solid #0000;border-right:6px solid #0000;width:0;height:0;position:absolute;top:-8px;left:50%;transform:translate(-50%)}.minimap-target-marker{background:0 0;border:3px solid #ef4444;border-radius:50%;width:20px;height:20px;animation:1.5s ease-in-out infinite pulse}@keyframes pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.7;transform:scale(1.3)}}#minimap-locations{color:#fff;cursor:pointer;background:#ffffff1a;border:1px solid #fff3;border-radius:6px;width:135px;padding:8px 12px;font-size:14px}#minimap-locations option{color:#fff;background:#1a1a2e}#controls-help{color:#fff;background:#000000b3;border-radius:8px;padding:15px;font-size:12px;position:absolute;bottom:200px;right:30px}#controls-help h3{color:#888;text-transform:uppercase;margin-bottom:10px;font-size:12px}#controls-help .key{background:#333;border-radius:3px;margin-right:4px;padding:2px 6px;font-family:monospace;display:inline-block}#settings-btn{cursor:pointer;background:#000000b3;border:none;border-radius:50%;justify-content:center;align-items:center;width:48px;height:48px;transition:background .2s,transform .2s;display:flex;position:absolute;top:20px;right:80px}#settings-btn:hover{background:#3b82f6cc;transform:scale(1.05)}#settings-btn svg{fill:#fff;width:26px;height:26px}#settings-dialog{color:#fff;background:#14141ef2;border:none;border-radius:12px;width:90%;max-width:400px;margin:auto;box-shadow:0 8px 32px #00000080}#settings-dialog::backdrop{background:#0009}#settings-header{background:#0006;border-bottom:1px solid #ffffff1a;justify-content:space-between;align-items:center;padding:12px 16px;display:flex}#settings-header h2{font-size:16px;font-weight:600}#settings-close-btn{color:#fff;cursor:pointer;background:#ffffff1a;border:none;border-radius:6px;width:32px;height:32px;font-size:18px;transition:background .2s}#settings-close-btn:hover{background:#ef444499}#settings-content{flex-direction:column;gap:20px;padding:16px;font-size:14px;display:flex}.setting-label{justify-content:space-between;margin-bottom:8px;display:flex}#settings-reload-btn{margin-top:8px}.setting-hint{color:#fff9;margin-top:8px;font-size:12px}#settings-sensitivity{cursor:pointer;accent-color:#3b82f6;width:100%;height:32px}#settings-graphics,#settings-reload-btn,#settings-reset-btn{color:#fff;cursor:pointer;background:#ffffff1a;border:1px solid #fff3;border-radius:6px;width:100%;min-height:40px;padding:8px 12px;font-size:14px}#settings-graphics option{color:#fff;background:#1a1a2e}#crash-message{color:#fff;background:#ef4444e6;border-radius:8px;padding:20px 40px;font-size:24px;font-weight:700;display:none;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}#joystick-container{z-index:1000;touch-action:none;position:fixed;bottom:30px;left:30px}#joystick-base{background:#fff3;border:3px solid #fff6;border-radius:50%;width:120px;height:120px;position:relative}#joystick-stick{background:#fffc;border-radius:50%;width:50px;height:50px;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);box-shadow:0 2px 10px #0000004d}#joystick-label{text-align:center;color:#ffffffb3;text-transform:uppercase;letter-spacing:1px;margin-top:5px;font-size:10px}#throttle-container{z-index:1000;touch-action:none;flex-direction:column;gap:10px;display:flex;position:fixed;bottom:30px;right:30px}#throttle-container button{color:#fff;cursor:pointer;-webkit-tap-highlight-color:transparent;background:#fff3;border:2px solid #fff6;border-radius:12px;flex-direction:column;justify-content:center;align-items:center;width:70px;height:70px;font-size:20px;font-weight:700;display:flex}#throttle-container button span{margin-top:2px;font-size:10px}#throttle-container button.active{background:#3b82f6cc;border-color:#3b82f6}#throttle-up{background:#22c55e4d!important;border-color:#22c55e80!important}#throttle-up.active{background:#22c55ecc!important;border-color:#22c55e!important}#throttle-down{background:#ef44444d!important;border-color:#ef444480!important}#throttle-down.active{background:#ef4444cc!important;border-color:#ef4444!important}@media (width<=768px){#hud{padding:10px;font-size:12px;top:10px;left:10px}#hud .value{font-size:14px}#settings-btn{width:40px;height:40px;top:10px;right:60px}#settings-btn svg{width:22px;height:22px}#globe-btn{width:40px;height:40px;top:10px;right:10px}#globe-btn svg{width:22px;height:22px}#minimap-container{width:95%;height:80%;max-height:none}#minimap-header{flex-wrap:wrap;gap:8px;padding:10px 12px}#minimap-controls{justify-content:flex-start;gap:8px;width:100%}#minimap-search-container{flex:1;min-width:150px}#minimap-search{flex:1;width:100%}#minimap-lock-btn{padding:6px 10px;font-size:12px}#minimap-locations{flex:1;min-width:100px}#controls-help{display:none}}#joystick-container,#throttle-container{-webkit-user-select:none;user-select:none}#feature-modal{z-index:2000;background:#0009;width:100%;height:100%;display:none;position:fixed;top:0;left:0}#feature-modal.feature-modal-open{justify-content:center;align-items:center;display:flex}#feature-container{background:#14141ef2;border-radius:12px;flex-direction:column;width:90%;max-width:500px;max-height:80%;display:flex;overflow:hidden;box-shadow:0 8px 32px #00000080}#feature-header{background:#0006;border-bottom:1px solid #ffffff1a;justify-content:space-between;align-items:center;padding:12px 16px;display:flex}#feature-header h2{color:#fff;margin:0;font-size:16px;font-weight:600}#feature-close-btn{color:#fff;cursor:pointer;background:#ffffff1a;border:none;border-radius:6px;justify-content:center;align-items:center;width:32px;height:32px;font-size:18px;transition:background .2s;display:flex}#feature-close-btn:hover{background:#ef444499}#feature-content{flex:1;padding:16px;overflow-y:auto}#feature-footer{color:#ffffffb3;background:#0006;border-top:1px solid #ffffff1a;padding:10px 16px;font-size:12px}#feature-coords{font-family:monospace}.feature-card{background:#ffffff0d;border-radius:8px;margin-bottom:12px;overflow:hidden}.feature-card:last-child{margin-bottom:0}.feature-header{background:#0003;border-bottom:1px solid #ffffff1a;align-items:center;gap:12px;padding:12px;display:flex}.feature-icon{color:#3b82f6;background:#3b82f64d;border-radius:6px;justify-content:center;align-items:center;width:32px;height:32px;display:flex}.feature-icon svg{width:18px;height:18px}.feature-title{flex:1}.feature-title h3{color:#fff;margin:0 0 2px;font-size:14px;font-weight:600}.feature-layer{color:#ffffff80;text-transform:uppercase;letter-spacing:.5px;font-size:11px}.feature-count{color:#ffffff80;background:#ffffff1a;border-radius:4px;padding:4px 8px;font-size:12px}.feature-props{border-collapse:collapse;width:100%;font-size:12px}.feature-props tr{border-bottom:1px solid #ffffff0d}.feature-props tr:last-child{border-bottom:none}.feature-props td{vertical-align:top;padding:8px 12px}.prop-key{color:#fff9;white-space:nowrap;width:1%;font-family:monospace}.prop-value{color:#fff;word-break:break-all;font-family:monospace}.prop-string{color:#a5d6a7}.prop-number{color:#90caf9}.prop-bool{color:#ffcc80}.prop-null{color:#ef9a9a;font-style:italic}.prop-array,.prop-object{color:#ce93d8}.prop-empty{color:#fff6;text-align:center;font-style:italic}@media (width<=768px){#feature-container{width:95%;max-height:70%}.feature-props td{padding:6px 10px}.prop-key{font-size:11px}}</style>
+  <script type="module" crossorigin src="/overture-flight/pr-preview/pr-126/assets/index-BP_ijMGg.js"></script>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="hud">
+    <div class="stat">
+      <div class="label">Speed</div>
+      <div class="value" id="speed-value">0 km/h</div>
+    </div>
+    <div class="stat">
+      <div class="label">Altitude</div>
+      <div class="value" id="altitude-value">0 m</div>
+    </div>
+    <div class="stat">
+      <div class="label">Ground Level</div>
+      <div class="value" id="ground-value">0 m</div>
+    </div>
+    <div class="stat">
+      <div class="label">Heading</div>
+      <div class="value" id="heading-value">0°</div>
+    </div>
+  </div>
+
+  <!-- Settings button -->
+  <button id="settings-btn" title="Settings" aria-label="Open settings">
+    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+      <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/>
+    </svg>
+  </button>
+
+  <!-- Globe button to open minimap -->
+  <button id="globe-btn" title="Open Map" aria-label="Open navigation map" aria-disabled="false" aria-busy="false">
+    <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
+    </svg>
+  </button>
+
+  <!-- Minimap Modal -->
+  <div id="minimap-modal">
+    <div id="minimap-container">
+      <div id="minimap-header">
+        <h2>Navigation Map</h2>
+        <div id="minimap-controls">
+          <div id="minimap-search-container">
+            <input type="text" id="minimap-search" placeholder="Search location..." />
+            <button id="minimap-search-btn">Go</button>
+          </div>
+          <select id="minimap-locations" aria-label="Quick location selection">
+            <option value="">Quick Jump...</option>
+          </select>
+          <button id="minimap-random-btn" title="Teleport to a random location">Random</button>
+          <button id="minimap-lock-btn">
+            <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+              <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
+            </svg>
+            <span>Following</span>
+          </button>
+          <button id="minimap-close-btn">&times;</button>
+        </div>
+      </div>
+      <div id="minimap-map"></div>
+      <div id="minimap-footer">
+        <span id="minimap-coords">--</span>
+        <label id="xray-toggle" class="toggle-label" title="Click on buildings and features in flight mode to view their properties">
+          <input type="checkbox" id="xray-checkbox" />
+          <span class="toggle-text">Feature Inspector</span>
+        </label>
+        <span id="minimap-hint" role="status">Click anywhere to teleport</span>
+        <span id="minimap-attribution">Data: <a href="https://overturemaps.org" target="_blank">Overture Maps</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Dialog -->
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div id="settings-header">
+      <h2 id="settings-title">Settings</h2>
+      <button id="settings-close-btn" aria-label="Close settings">&times;</button>
+    </div>
+    <div id="settings-content">
+      <div>
+        <div class="setting-label">
+          <label for="settings-sensitivity">Control sensitivity</label>
+          <span id="settings-sensitivity-value">100%</span>
+        </div>
+        <input type="range" id="settings-sensitivity" min="50" max="200" step="10" value="100" />
+        <p class="setting-hint">How quickly the plane pitches and rolls.</p>
+      </div>
+      <div>
+        <div class="setting-label">
+          <label for="settings-graphics">Graphics quality</label>
+        </div>
+        <select id="settings-graphics">
+          <option value="low">Low</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="high">High</option>
+        </select>
+        <p class="setting-hint">Low turns off shadows and distant terrain. High is sharper on high-resolution screens.</p>
+        <div id="settings-reload" hidden>
+          <p class="setting-hint">Edge smoothing changes after a reload. Everything else already has.</p>
+          <button id="settings-reload-btn">Reload now</button>
+        </div>
+      </div>
+      <button id="settings-reset-btn">Reset to defaults</button>
+    </div>
+  </dialog>
+
+  <!-- Feature Properties Modal -->
+  <div id="feature-modal" role="dialog" aria-modal="true" aria-labelledby="feature-modal-title">
+    <div id="feature-container">
+      <div id="feature-header">
+        <h2 id="feature-modal-title">Feature Properties</h2>
+        <button id="feature-close-btn" aria-label="Close feature properties">&times;</button>
+      </div>
+      <div id="feature-content">
+        <!-- Feature cards will be inserted here -->
+      </div>
+      <div id="feature-footer">
+        <span id="feature-coords">--</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="controls-help">
+    <h3>Controls</h3>
+    <div><span class="key">W</span><span class="key">S</span> Pitch</div>
+    <div><span class="key">A</span><span class="key">D</span> Roll</div>
+    <div><span class="key">Shift</span> Throttle Up</div>
+    <div><span class="key">Ctrl</span> Throttle Down</div>
+    <div>Mouse drag to orbit camera</div>
+  </div>
+
+  <div id="crash-message">CRASHED!</div>
+
+</body>
+</html>
