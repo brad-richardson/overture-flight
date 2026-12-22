@@ -31,7 +31,7 @@ export function createGroundTexture(
 
   if (roads) {
     const size = Math.sqrt(roads.length / ROAD_FIELD_CHANNELS);
-    const field = new THREE.DataTexture(roads, size, size, THREE.RGFormat, THREE.UnsignedByteType);
+    const field = new THREE.DataTexture(roads, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
     configure(field);
     roadFields.set(texture, { texture: field, metersPerPixel: getMetersPerPixel(bounds, size) });
     texture.addEventListener('dispose', () => field.dispose());

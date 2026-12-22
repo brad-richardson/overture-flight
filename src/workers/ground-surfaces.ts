@@ -16,7 +16,7 @@ export interface Surface {
 
 export const BASE_LAND_COLOR = 0x9ba67c;
 export const OCEAN_COLOR = 0x2f6786;
-const LAKE_COLOR = 0x3a7490;
+export const LAKE_COLOR = 0x3a7490;
 const WASTEWATER_COLOR = 0x5d7a7c;
 /** Colors of water that can run into other water, unlike a pool. */
 export const OPEN_WATER_COLORS: readonly number[] = [OCEAN_COLOR, LAKE_COLOR, WASTEWATER_COLOR];
@@ -175,6 +175,18 @@ export function getWaterColor(properties: Record<string, unknown>): number {
   }
 }
 
+/** Water with a shore, unlike a pool or a treatment plant. */
+export function isOpenWater(feature: ParsedFeature): boolean {
+  if (feature.layer !== 'water') return false;
+  const color = getWaterColor(feature.properties);
+  return color === OCEAN_COLOR || color === LAKE_COLOR;
+}
+
+/** Piers and the like, which cover the water below them. */
+export function isBuiltOnWater(feature: ParsedFeature): boolean {
+  return feature.layer === 'infrastructure' && getSurface('infrastructure', feature.properties) !== null;
+}
+
 /** Streams in pipes are mapped, but nobody can see them. */
 export function isBuriedWater(properties: Record<string, unknown>): boolean {
   return typeof properties.level === 'number' && properties.level < 0;
@@ -222,4 +234,28 @@ export function isPolygon(feature: ParsedFeature): feature is PolygonFeature {
 
 export function isLine(feature: ParsedFeature): boolean {
   return feature.type === 'LineString' || feature.type === 'MultiLineString';
+}
+
+function isClockwise(ring: readonly number[][]): boolean {
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    area += (ring[i][0] - ring[j][0]) * (ring[i][1] + ring[j][1]);
+  }
+  return area > 0;
+}
+
+/**
+ * Go through the outlines of a polygon. Read backwards if reversed, holes run the
+ * other way round than what they are in, so they stay open where polygons overlap.
+ */
+export function eachRing(
+  { type, coordinates }: PolygonFeature,
+  visit: (ring: number[][], isReversed: boolean) => void
+): void {
+  const parts = type === 'Polygon' ? [coordinates as number[][][]] : coordinates as number[][][][];
+  for (const rings of parts) {
+    rings?.forEach((ring, i) => {
+      if (ring?.length) visit(ring, isClockwise(ring) !== (i === 0));
+    });
+  }
 }

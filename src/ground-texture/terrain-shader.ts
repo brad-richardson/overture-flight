@@ -17,6 +17,8 @@ import {
   getDetailTexture,
   GROUND_SHADING as G,
   HORIZON_COLOR,
+  LAKE_COLOR,
+  OCEAN_COLOR,
   ROAD_FIELD_OUTSIDE,
   ROAD_FIELD_SPAN,
   ROAD_RAMP,
@@ -159,11 +161,13 @@ const float = (value: number): string => value.toFixed(4);
 const color = (value: THREE.Color): string =>
   `vec3(${float(value.r)}, ${float(value.g)}, ${float(value.b)})`;
 
+const hex = (value: number): string => color(new THREE.Color(value));
+
 /** GLSL for the color at position `tone` on ROAD_RAMP. */
 const roadRamp = ROAD_RAMP.slice(1).reduce(
-  (previous, stop, i) => `mix(${previous}, ${color(new THREE.Color(stop.color))}, ` +
+  (previous, stop, i) => `mix(${previous}, ${hex(stop.color)}, ` +
     `clamp((tone - ${float(ROAD_RAMP[i].at)}) / ${float(stop.at - ROAD_RAMP[i].at)}, 0.0, 1.0))`,
-  color(new THREE.Color(ROAD_RAMP[0].color))
+  hex(ROAD_RAMP[0].color)
 );
 
 const groundPars = /* glsl */ `
@@ -172,6 +176,19 @@ const groundPars = /* glsl */ `
   #ifdef GROUND_ROADS
     uniform sampler2D uRoadField;
     uniform float uRoadFieldMeters;
+
+    /** From one channel: meters to the edge, how far that blurs, and coverage up close and overall. */
+    vec4 measureField(float channel, float farAway) {
+      float inside = channel * ${float(ROAD_FIELD_SPAN)};
+      float edge = (inside - ${float(ROAD_FIELD_OUTSIDE)}) * uRoadFieldMeters;
+      float blur = max(fwidth(edge), 0.05);
+      float near = clamp(edge / blur + 0.5, 0.0, 1.0);
+      return vec4(edge, blur, near, mix(near, clamp(inside * ${float(G.FAR_COVERAGE)}, 0.0, 1.0), farAway));
+    }
+
+    vec3 getRoadColor(float tone) {
+      return ${roadRamp};
+    }
   #endif
 `;
 
@@ -200,25 +217,32 @@ const groundColorMain = /* glsl */ `
     ground *= mix(mix(mottle, canopy, trees), 1.0 + patches * ${float(G.WATER_DETAIL)}, groundWater);
 
     #ifdef GROUND_ROADS
-      vec2 road = texture2D(uRoadField, vMapUv).rg;
-      float inside = road.r * ${float(ROAD_FIELD_SPAN)};
-      float edge = (inside - ${float(ROAD_FIELD_OUTSIDE)}) * uRoadFieldMeters;
+      vec4 road = texture2D(uRoadField, vMapUv);
       float pixelMeters = 0.7 * length(vec2(length(dFdx(vGroundPosition)), length(dFdy(vGroundPosition))));
       float farAway = smoothstep(${float(G.FAR_FROM)}, ${float(G.FAR_TO)}, pixelMeters / uRoadFieldMeters);
-      float blur = max(fwidth(edge), 0.05);
-      float coverage = mix(
-        clamp(edge / blur + 0.5, 0.0, 1.0),
-        clamp(inside * ${float(G.FAR_COVERAGE)}, 0.0, 1.0),
-        farAway
-      );
-      float verge = clamp((edge + ${float(G.VERGE_WIDTH)}) / max(blur, 1.0) + 0.5, 0.0, 1.0)
-        * (1.0 - smoothstep(${float(G.VERGE_TONE_FULL)}, ${float(G.VERGE_TONE_NONE)}, road.g))
+      float pavedDetail = 1.0 + patches * ${float(G.PAVED_DETAIL)};
+
+      // Water is mostly wide, so its edge can be found at any distance. Only streams need the average.
+      float shore = max(measureField(road.a, farAway).z, road.a * farAway);
+      // Not beside a path, where the tone is that of the path.
+      float lake = smoothstep(${float(G.LAKE_FROM)}, ${float(G.LAKE_TO)}, road.g)
+        * (1.0 - clamp(road.b * ${float(ROAD_FIELD_SPAN / (ROAD_FIELD_OUTSIDE - 1))}, 0.0, 1.0));
+      vec3 waterColor = mix(${hex(OCEAN_COLOR)}, ${hex(LAKE_COLOR)}, lake);
+      ground = mix(ground, waterColor * (1.0 + patches * ${float(G.WATER_DETAIL)}), shore);
+      groundWater = max(groundWater, shore);
+
+      float path = measureField(road.b, farAway).w;
+      ground = mix(ground, getRoadColor(max(road.g, ${float(G.PATH_TONE_MIN)})) * pavedDetail, path);
+      groundWater *= 1.0 - path;
+
+      vec4 measured = measureField(road.r, farAway);
+      float coverage = measured.w;
+      float verge = clamp((measured.x + ${float(G.VERGE_WIDTH)}) / max(measured.y, 1.0) + 0.5, 0.0, 1.0)
         * ${float(G.VERGE_STRENGTH)} * (1.0 - farAway) * (1.0 - groundWater);
-      // Far off, the tone blends with bare ground, so narrow roads count as asphalt.
-      float tone = mix(road.g, 0.27, farAway * (1.0 - coverage));
-      vec3 roadColor = ${roadRamp};
-      ground = mix(ground, ${color(new THREE.Color(ROAD_RAMP[3].color))}, verge);
-      ground = mix(ground, roadColor * (1.0 + patches * ${float(G.PAVED_DETAIL)}), coverage);
+      // Far off, the tone blends with bare ground or water, so narrow roads count as asphalt.
+      float tone = mix(min(road.g, ${float(G.ROAD_TONE_MAX)}), 0.27, farAway * max(1.0 - coverage, shore));
+      ground = mix(ground, ${hex(ROAD_RAMP[3].color)}, verge);
+      ground = mix(ground, getRoadColor(tone) * pavedDetail, coverage);
       groundWater *= 1.0 - coverage;
     #endif
 

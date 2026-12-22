@@ -14,6 +14,8 @@ import {
   getDetailTexture,
   GROUND_SHADING as G,
   HORIZON_COLOR,
+  LAKE_COLOR,
+  OCEAN_COLOR,
   ROAD_FIELD_OUTSIDE,
   ROAD_FIELD_SPAN,
   ROAD_RAMP,
@@ -115,7 +117,7 @@ function perTile(node: any, read: (tile: TerrainTile) => unknown): any {
  * Color, gloss, ripples and sky reflection of the ground.
  * Keep in step with groundColorMain in terrain-shader.ts.
  */
-function createGroundNodes(
+export function createGroundNodes(
   TSL: TSLModule,
   { colorTexture, colorPixel, roads }: TerrainTile
 ): { color: any; roughness: any; ripple: any; emissive: any } {
@@ -144,30 +146,48 @@ function createGroundNodes(
   if (roads) {
     const road = perTile(TSL.texture(roads.texture, TSL.uv()), tile => tile.roads?.texture);
     const meters = perTile(TSL.uniform(roads.metersPerPixel), tile => tile.roads?.metersPerPixel);
-    const inside = road.r.mul(ROAD_FIELD_SPAN);
-    const edge = inside.sub(ROAD_FIELD_OUTSIDE).mul(meters);
     const pixelMeters = TSL.length(TSL.vec2(
       TSL.length(TSL.dFdx(position)), TSL.length(TSL.dFdy(position)))).mul(0.7);
     const farAway = TSL.smoothstep(G.FAR_FROM, G.FAR_TO, pixelMeters.div(meters));
-    const blur = TSL.max(TSL.fwidth(edge), 0.05);
-    const coverage = TSL.mix(
-      TSL.clamp(edge.div(blur).add(0.5), 0, 1),
-      TSL.clamp(inside.mul(G.FAR_COVERAGE), 0, 1),
-      farAway
-    );
+    const measure = (channel: any): { edge: any; blur: any; near: any; coverage: any } => {
+      const inside = channel.mul(ROAD_FIELD_SPAN);
+      const edge = inside.sub(ROAD_FIELD_OUTSIDE).mul(meters);
+      const blur = TSL.max(TSL.fwidth(edge), 0.05);
+      const near = TSL.clamp(edge.div(blur).add(0.5), 0, 1);
+      const coverage = TSL.mix(near, TSL.clamp(inside.mul(G.FAR_COVERAGE), 0, 1), farAway);
+      return { edge, blur, near, coverage };
+    };
+    const getColor = (tone: any): any => {
+      let color = TSL.color(ROAD_RAMP[0].color);
+      for (let i = 1; i < ROAD_RAMP.length; i++) {
+        const from = ROAD_RAMP[i - 1].at;
+        const step = TSL.clamp(tone.sub(from).div(ROAD_RAMP[i].at - from), 0, 1);
+        color = TSL.mix(color, TSL.color(ROAD_RAMP[i].color), step);
+      }
+      return color.mul(patches.mul(G.PAVED_DETAIL).add(1));
+    };
+
+    // Water is mostly wide, so its edge can be found at any distance. Only streams need the average.
+    const shore = TSL.max(measure(road.a).near, road.a.mul(farAway));
+    // Not beside a path, where the tone is that of the path.
+    const lake = TSL.smoothstep(G.LAKE_FROM, G.LAKE_TO, road.g)
+      .mul(TSL.clamp(road.b.mul(ROAD_FIELD_SPAN / (ROAD_FIELD_OUTSIDE - 1)), 0, 1).oneMinus());
+    const waterColor = TSL.mix(TSL.color(OCEAN_COLOR), TSL.color(LAKE_COLOR), lake);
+    ground = TSL.mix(ground, waterColor.mul(patches.mul(G.WATER_DETAIL).add(1)), shore);
+    water = TSL.max(water, shore);
+
+    const path = measure(road.b).coverage;
+    ground = TSL.mix(ground, getColor(TSL.max(road.g, G.PATH_TONE_MIN)), path);
+    water = water.mul(path.oneMinus());
+
+    const { edge, blur, coverage } = measure(road.r);
     const verge = TSL.clamp(edge.add(G.VERGE_WIDTH).div(TSL.max(blur, 1)).add(0.5), 0, 1)
-      .mul(TSL.smoothstep(G.VERGE_TONE_FULL, G.VERGE_TONE_NONE, road.g).oneMinus())
       .mul(G.VERGE_STRENGTH).mul(farAway.oneMinus()).mul(water.oneMinus());
-    // Far off, the tone blends with bare ground, so narrow roads count as asphalt.
-    const tone = TSL.mix(road.g, 0.27, farAway.mul(coverage.oneMinus()));
-    let roadColor = TSL.color(ROAD_RAMP[0].color);
-    for (let i = 1; i < ROAD_RAMP.length; i++) {
-      const from = ROAD_RAMP[i - 1].at;
-      const step = TSL.clamp(tone.sub(from).div(ROAD_RAMP[i].at - from), 0, 1);
-      roadColor = TSL.mix(roadColor, TSL.color(ROAD_RAMP[i].color), step);
-    }
+    // Far off, the tone blends with bare ground or water, so narrow roads count as asphalt.
+    const tone = TSL.mix(
+      TSL.min(road.g, G.ROAD_TONE_MAX), 0.27, farAway.mul(TSL.max(coverage.oneMinus(), shore)));
     ground = TSL.mix(ground, TSL.color(ROAD_RAMP[3].color), verge);
-    ground = TSL.mix(ground, roadColor.mul(patches.mul(G.PAVED_DETAIL).add(1)), coverage);
+    ground = TSL.mix(ground, getColor(tone), coverage);
     water = water.mul(coverage.oneMinus());
   }
 

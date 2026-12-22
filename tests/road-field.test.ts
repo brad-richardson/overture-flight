@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildRoadField,
   getMetersPerPixel,
@@ -34,6 +34,8 @@ const road = (points: number[][], widthPixels: number, extra: Partial<RoadLine> 
 });
 const distanceAt = (field: Uint8Array, x: number, y: number): number =>
   (field[(y * SIZE + x) * ROAD_FIELD_CHANNELS] / 255) * ROAD_FIELD_SPAN - ROAD_FIELD_OUTSIDE;
+const pathAt = (field: Uint8Array, x: number, y: number): number =>
+  (field[(y * SIZE + x) * ROAD_FIELD_CHANNELS + 2] / 255) * ROAD_FIELD_SPAN - ROAD_FIELD_OUTSIDE;
 const toneAt = (field: Uint8Array, x: number, y: number): number =>
   field[(y * SIZE + x) * ROAD_FIELD_CHANNELS + 1] / 255;
 
@@ -46,6 +48,25 @@ describe('road field', () => {
     expect(distanceAt(field, 30, 30)).toBeCloseTo(0, 1);
     expect(distanceAt(field, 30, 36)).toBeCloseTo(-2, 1);
     expect(field[(50 * SIZE + 30) * ROAD_FIELD_CHANNELS]).toBe(0);
+  });
+
+  it('does not depend on the tiles before it', async () => {
+    const paths = (gap: number): RoadLine[] =>
+      [40, 40 + gap].map(y => road([[3, y], [60, y + 9]], 1, { tone: 0.9 }));
+    const across = [10, 12].map(x => road([[x, 0], [x, 63]], 1, { tone: 0.9 }));
+    /** What a worker makes that has made nothing before */
+    const buildFirst = async (gap: number, size: number): Promise<Uint8Array> => {
+      vi.resetModules();
+      return (await import('../src/workers/road-field.js')).buildRoadField(paths(gap), BOUNDS, size);
+    };
+    const [expected, large] = [await buildFirst(2.2, SIZE), await buildFirst(1.6, SIZE * 2)];
+    expect(expected).not.toEqual(buildRoadField([paths(2.2)[0]], BOUNDS, SIZE));
+
+    for (const [lines, size] of [[paths(3), SIZE / 2], [across, SIZE], [paths(3), SIZE], [paths(3), SIZE * 2]] as const) {
+      buildRoadField(lines, BOUNDS, size);
+      expect(buildRoadField(paths(2.2), BOUNDS, SIZE)).toEqual(expected);
+      expect(buildRoadField(paths(1.6), BOUNDS, SIZE * 2)).toEqual(large);
+    }
   });
 
   it('measures diagonal roads square to the road', () => {
@@ -92,6 +113,54 @@ describe('road field', () => {
       expect(toneAt(field, 32, y)).toBeCloseTo(0.25, 1);
     }
     expect(toneAt(field, 32, 10)).toBeCloseTo(0.75, 1);
+  });
+
+  it('keeps paths apart from roads, in a channel of their own', () => {
+    const path = road([[0, 32], [63, 32]], 4, { tone: 0.75 });
+    const field = buildRoadField([path], BOUNDS, SIZE);
+    expect(field[(32 * SIZE + 30) * ROAD_FIELD_CHANNELS]).toBe(0);
+    expect(pathAt(field, 30, 32)).toBeCloseTo(2, 1);
+    expect(pathAt(field, 30, 34)).toBeCloseTo(0, 1);
+  });
+
+  it('joins lines that cross or meet, whatever their color', () => {
+    for (const [tone, other] of [[0.5, 0.33], [0.75, 1]]) {
+      const field = buildRoadField([
+        road([[0, 32], [63, 32]], 8, { priority: 9, tone }), road([[32, 0], [32, 32]], 4, { tone: other }),
+      ], BOUNDS, SIZE);
+      for (let y = 10; y <= 32; y++) {
+        expect(Math.max(distanceAt(field, 32, y), pathAt(field, 32, y))).toBeGreaterThan(0.5);
+      }
+    }
+  });
+
+  it('keeps paths side by side apart all along, or joins them if they almost touch', () => {
+    /** The lowest point between two paths, all along them. */
+    const readGap = (gap: number): number[] => {
+      const field = buildRoadField([
+        road([[0, 20], [63, 27]], 4, { tone: 0.75, priority: 2 }),
+        road([[0, 24 + gap], [63, 31 + gap]], 4, { tone: 0.75 }),
+      ], BOUNDS, SIZE);
+      return Array.from({ length: 58 }, (_, i) => {
+        const from = Math.ceil(20 + (7 * (i + 3)) / 63);
+        return Math.min(...Array.from({ length: 4 }, (__, k) => pathAt(field, i + 3, from + k)));
+      });
+    };
+    expect(Math.max(...readGap(1.1))).toBeLessThan(0);
+    expect(Math.max(...readGap(3))).toBeLessThan(-0.9);
+    expect(Math.min(...readGap(0.3))).toBeGreaterThan(0.1);
+  });
+
+  it('leaves the edge of a path alone where the next one is far or continues it', () => {
+    const bent = [[0, 20], [20, 22], [40, 26], [63, 32]];
+    const whole = buildRoadField([road(bent, 4, { tone: 0.75 })], BOUNDS, SIZE);
+    const pieces = buildRoadField([
+      ...bent.slice(1).map((point, i) => road([bent[i], point], 4, { tone: 0.75 })),
+      road([[0, 50], [63, 60]], 4, { tone: 0.75 }),
+    ], BOUNDS, SIZE);
+    for (let y = 0; y < 34; y++) {
+      for (let x = 0; x < SIZE; x++) expect(pathAt(pieces, x, y)).toBe(pathAt(whole, x, y));
+    }
   });
 
   it('accepts roads that leave the tile or have repeated points', () => {

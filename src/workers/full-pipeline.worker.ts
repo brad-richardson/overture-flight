@@ -12,9 +12,10 @@ import type { PMTiles } from 'pmtiles';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 import type { RenderedGround, SceneOrigin, WorkerResponse, TileBounds, ParsedFeature } from './types.js';
-import { renderTileTextureToCanvas } from './offscreen-renderer.js';
+import { MIN_LINE_OPACITY, renderTileTextureToCanvas } from './offscreen-renderer.js';
 import { isPaintedInfrastructure, selectPainted } from './ground-surfaces.js';
-import { buildRoadField } from './road-field.js';
+import { buildRoadField, getMetersPerPixel } from './road-field.js';
+import { addShores } from './shore-field.js';
 import { AIRPORT_LINE_CLASSES, collectRoadLines } from './road-style.js';
 import { buildRoads, withoutBridges } from './build-roads.js';
 import { getBorderTile, loadRoadTiles, type PlacedTile, type TileOffset } from './road-tiles.js';
@@ -517,9 +518,15 @@ async function renderFullPipeline(
     segments = withoutBridges(transportFeatures, baseFeatures, bounds, around);
   }
   const roadLines = collectRoadLines(baseFeatures, segments);
-  renderTileTextureToCanvas(
-    canvas, selectPainted(baseFeatures, omitBridges), bounds, roadFieldSize > 0 ? [] : roadLines);
-  const roads = roadFieldSize > 0 ? buildRoadField(roadLines, bounds, roadFieldSize) : undefined;
+  const painted = selectPainted(baseFeatures, omitBridges);
+  renderTileTextureToCanvas(canvas, painted, bounds, roadFieldSize > 0 ? null : roadLines);
+  let roads: Uint8Array<ArrayBuffer> | undefined;
+  if (roadFieldSize > 0) {
+    roads = buildRoadField(roadLines, bounds, roadFieldSize);
+    // The painter leaves out streams that would be too faint, so do the same.
+    const thinnest = MIN_LINE_OPACITY * getMetersPerPixel(bounds, textureSize);
+    addShores(roads, painted, bounds, roadFieldSize, thinnest);
+  }
 
   let blob: Blob | undefined;
   let roadsBlob: Blob | undefined;

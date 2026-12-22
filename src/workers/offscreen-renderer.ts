@@ -6,11 +6,13 @@
 import type { TileBounds, ParsedFeature } from './types.js';
 import {
   BASE_LAND_COLOR,
+  eachRing,
   getSurface,
   getWaterColor,
   getWaterLineWidth,
   isBuriedWater,
   isLine,
+  isOpenWater,
   isPolygon,
   landCoverSortKey,
   OPEN_WATER_COLORS,
@@ -29,7 +31,7 @@ const SHORE_COLOR = 0xd8cfb8;
 const SHORE_WIDTH = 3;
 
 /** Lines fainter than this are left out rather than drawn as a smudge. */
-const MIN_LINE_OPACITY = 0.55;
+export const MIN_LINE_OPACITY = 0.55;
 
 const toCSS = (color: number): string => '#' + color.toString(16).padStart(6, '0');
 
@@ -95,14 +97,6 @@ function fillPolygon(ctx: AnyContext, feature: PolygonFeature, view: Projection,
   ctx.fill('evenodd');
 }
 
-function isClockwise(ring: number[][]): boolean {
-  let area = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    area += (ring[i][0] - ring[j][0]) * (ring[i][1] + ring[j][1]);
-  }
-  return area > 0;
-}
-
 /**
  * Fill polygons as one shape. Filled one by one, both sides of an edge they
  * share cover its pixels only partly, and what is below shows as a thin line.
@@ -110,20 +104,13 @@ function isClockwise(ring: number[][]): boolean {
 function fillTogether(ctx: AnyContext, features: readonly PolygonFeature[], view: Projection, color: number): void {
   let started = false;
   for (const feature of features) {
-    const parts = feature.type === 'Polygon'
-      ? [feature.coordinates as number[][][]]
-      : feature.coordinates as number[][][][];
-    for (const rings of parts) {
-      if (!rings?.[0]?.length || isOutside(rings[0], view, 0)) continue;
+    eachRing(feature, (ring, isReversed) => {
+      if (isOutside(ring, view, 0)) return;
       if (!started) ctx.beginPath();
       started = true;
-      // Holes run the other way round, so that they stay open where polygons overlap.
-      rings.forEach((ring, i) => {
-        if (!ring?.length) return;
-        traceRing(ctx, isClockwise(ring) === (i === 0) ? ring : [...ring].reverse(), view);
-        ctx.closePath();
-      });
-    }
+      traceRing(ctx, isReversed ? [...ring].reverse() : ring, view);
+      ctx.closePath();
+    });
   }
   if (!started) return;
   ctx.fillStyle = toCSS(color);
@@ -192,14 +179,14 @@ function paintSurfaces(
 }
 
 /**
- * Paint a tile. Pass `roads` to paint them too, or leave them out if the
- * terrain draws them from a road field.
+ * Paint a tile with its roads. Pass null for `roads` to leave out both them and
+ * open water, if the terrain draws those from a road field.
  */
 export function renderTileTextureToCanvas(
   canvas: AnyCanvas,
   baseFeatures: readonly ParsedFeature[],
   bounds: TileBounds,
-  roads: readonly RoadLine[] = []
+  roads: readonly RoadLine[] | null = []
 ): void {
   const size = canvas.width;
   const ctx = canvas.getContext('2d') as AnyContext | null;
@@ -250,7 +237,7 @@ export function renderTileTextureToCanvas(
   paintSurfaces(ctx, cover, view);
   paintSurfaces(ctx, mapped, view);
 
-  for (const [width, lines] of streams) {
+  if (roads) for (const [width, lines] of streams) {
     strokeLines(ctx, lines, view, getWaterColor({ class: 'river' }), width / metersPerPixel);
   }
 
@@ -264,10 +251,10 @@ export function renderTileTextureToCanvas(
     for (const feature of water) if (tracePolygon(ctx, feature, view)) ctx.stroke();
     ctx.globalAlpha = 1;
   }
-  paintWater(ctx, water, view);
+  paintWater(ctx, roads ? water : water.filter(feature => !isOpenWater(feature)), view);
 
   paintSurfaces(ctx, built, view);
-  paintRoads(ctx, roads, view, metersPerPixel);
+  if (roads) paintRoads(ctx, roads, view, metersPerPixel);
 }
 
 function paintRoads(
